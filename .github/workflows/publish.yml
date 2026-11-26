@@ -35,6 +35,7 @@ jobs:
           python -m pip install ./packages/linkedin-search-jobs
           python -m pip install ./packages/linkedin-search-posts
           python -m pip install ./packages/linkedin-search-people
+          python -m pip install ./packages/linkedin-search-companies
 
       - name: Tests
         run: |
@@ -42,6 +43,7 @@ jobs:
           python -m pytest packages/linkedin-search-jobs/tests
           python -m pytest packages/linkedin-search-posts/tests
           python -m pytest packages/linkedin-search-people/tests
+          python -m pytest packages/linkedin-search-companies/tests
 
       - name: Build
         run: |
@@ -49,6 +51,7 @@ jobs:
           python -m build packages/linkedin-search-jobs
           python -m build packages/linkedin-search-posts
           python -m build packages/linkedin-search-people
+          python -m build packages/linkedin-search-companies
 
       - name: Twine check
         run: |
@@ -56,6 +59,7 @@ jobs:
           python -m twine check packages/linkedin-search-jobs/dist/*
           python -m twine check packages/linkedin-search-posts/dist/*
           python -m twine check packages/linkedin-search-people/dist/*
+          python -m twine check packages/linkedin-search-companies/dist/*
 
       - name: Publish linkedin-search-core
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -73,6 +77,12 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: packages/linkedin-search-posts/dist/
+          skip-existing: true
+
+      - name: Publish linkedin-search-companies
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: packages/linkedin-search-companies/dist/
           skip-existing: true
 
       - name: Publish lpr-search-people

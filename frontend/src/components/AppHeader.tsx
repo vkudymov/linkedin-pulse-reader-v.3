@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
   BriefcaseBusiness,
+  Building2,
   ChevronDown,
   FileText,
   Newspaper,
@@ -20,7 +21,7 @@ import { Link, usePathname } from "@/i18n/navigation";
 import { LocaleMenuButtons } from "@/components/LocaleSwitcher";
 import { cn } from "@/lib/utils";
 
-type NavActive = "posts" | "jobs" | "people" | "account" | "prompts" | "searches" | "admin";
+type NavActive = "posts" | "jobs" | "companies" | "people" | "account" | "prompts" | "searches" | "admin";
 
 type AdminSection = "users" | "searchRuns" | "searches" | "prompts" | "settings";
 
@@ -67,10 +68,11 @@ function adminSectionFromPath(pathname: string): AdminSection | null {
 function mainNavActive(
   pathname: string,
   active?: NavActive,
-): { posts: boolean; jobs: boolean; people: boolean; prompts: boolean; searches: boolean } {
+): { posts: boolean; jobs: boolean; companies: boolean; people: boolean; prompts: boolean; searches: boolean } {
   if (
     active === "posts" ||
     active === "jobs" ||
+    active === "companies" ||
     active === "people" ||
     active === "prompts" ||
     active === "searches"
@@ -78,6 +80,7 @@ function mainNavActive(
     return {
       posts: active === "posts",
       jobs: active === "jobs",
+      companies: active === "companies",
       people: active === "people",
       prompts: active === "prompts",
       searches: active === "searches",
@@ -86,6 +89,7 @@ function mainNavActive(
   return {
     posts: pathname.startsWith("/posts"),
     jobs: pathname.startsWith("/jobs"),
+    companies: pathname.startsWith("/companies"),
     people: pathname.startsWith("/people"),
     prompts: pathname === "/prompts" || pathname.startsWith("/prompts/"),
     searches: pathname === "/searches" || pathname.startsWith("/searches/"),
@@ -392,6 +396,7 @@ export function AppHeader({
             >
               <NavItem href="/posts" label={t("posts")} icon={Newspaper} active={mainActive.posts} />
               <NavItem href="/jobs" label={t("jobs")} icon={BriefcaseBusiness} active={mainActive.jobs} />
+              <NavItem href="/companies" label={t("companies")} icon={Building2} active={mainActive.companies} />
               <NavItem href="/people" label={t("people")} icon={UserSearch} active={mainActive.people} />
               <NavItem href="/prompts" label={t("prompts")} icon={FileText} active={mainActive.prompts} />
               <NavItem href="/searches" label={t("searches")} icon={Search} active={mainActive.searches} />

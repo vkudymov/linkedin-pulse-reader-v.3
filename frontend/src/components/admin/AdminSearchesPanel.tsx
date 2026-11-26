@@ -49,10 +49,12 @@ type SearchRow = {
   search_prompt_id: string | null;
   comment_prompt_id: string | null;
   people_prompt_id: string | null;
+  company_prompt_id: string | null;
   filter_prompt: string | null;
   search_prompt: string | null;
   comment_prompt: string | null;
   people_prompt: string | null;
+  company_prompt: string | null;
   prompts: PromptRow[];
   user_full_name: string | null;
   created_at: string | null;
@@ -65,6 +67,61 @@ function fmtDt(value: string | null, locale: "ru" | "en") {
   if (!value) return "—";
   const l = locale === "en" ? "en-US" : "ru-RU";
   return new Date(value).toLocaleString(l, { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+function searchTypeLabel(code: string, locale: "ru" | "en") {
+  if (code === "jobs") return locale === "en" ? "Jobs" : "Вакансии";
+  if (code === "people") return locale === "en" ? "People" : "Люди";
+  if (code === "companies") return locale === "en" ? "Companies" : "Компании";
+  return locale === "en" ? "Posts" : "Посты";
+}
+
+function searchKindLabel(code: string, locale: "ru" | "en") {
+  if (code === "jobs") return locale === "en" ? "Job search" : "Поиск вакансий";
+  if (code === "people") return locale === "en" ? "People search" : "Поиск людей";
+  if (code === "companies") return locale === "en" ? "Company search" : "Поиск компаний";
+  return locale === "en" ? "Post search" : "Поиск постов";
+}
+
+function runKind(code: string): "posts" | "jobs" | "people" | "companies" {
+  if (code === "jobs") return "jobs";
+  if (code === "people") return "people";
+  if (code === "companies") return "companies";
+  return "posts";
+}
+
+function tariffKind(code: string): "post" | "job" | "people" | "company" {
+  if (code === "jobs") return "job";
+  if (code === "people") return "people";
+  if (code === "companies") return "company";
+  return "post";
+}
+
+const SEARCH_PATCH_KEYS = [
+  "title",
+  "status",
+  "search_tariff_id",
+  "email_report_enabled",
+  "email_report_format",
+  "search_query",
+  "location",
+  "linkedin_filters",
+  "account_label",
+  "filter_prompt_id",
+  "search_prompt_id",
+  "comment_prompt_id",
+  "people_prompt_id",
+  "company_prompt_id",
+] as const;
+
+function searchPatchPayload(draft: Partial<SearchRow>): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  for (const key of SEARCH_PATCH_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(draft, key)) {
+      patch[key] = draft[key];
+    }
+  }
+  return patch;
 }
 
 export function AdminSearchesPanel({
@@ -192,7 +249,7 @@ export function AdminSearchesPanel({
   const save = async (row: SearchRow) => {
     setSavingById((m) => ({ ...m, [row.id]: true }));
     try {
-      const patch = draftById[row.id] || {};
+      const patch = searchPatchPayload(draftById[row.id] || {});
       const resp = await fetch(`/api/admin/searches/${encodeURIComponent(row.id)}`, {
         method: "PATCH",
         cache: "no-store",
@@ -243,6 +300,7 @@ export function AdminSearchesPanel({
           <option value="jobs">{locale === "en" ? "Jobs" : "Вакансии"}</option>
           <option value="posts">{locale === "en" ? "Posts" : "Посты"}</option>
           <option value="people">{locale === "en" ? "People" : "Люди"}</option>
+          <option value="companies">{locale === "en" ? "Companies" : "Компании"}</option>
         </LinkedInFilterSelect>
         <LinkedInFilterSelect
           aria-label={locale === "en" ? "Status" : "Статус"}
@@ -287,19 +345,7 @@ export function AdminSearchesPanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-sm text-muted-foreground">
-                    {r.user_full_name || r.user_id} ·{" "}
-                    {r.search_type_code === "jobs"
-                      ? locale === "en"
-                        ? "Jobs"
-                        : "Вакансии"
-                      : r.search_type_code === "people"
-                        ? locale === "en"
-                          ? "People"
-                          : "Люди"
-                        : locale === "en"
-                          ? "Posts"
-                          : "Посты"}{" "}
-                    · {r.id}
+                    {r.user_full_name || r.user_id} · {searchTypeLabel(r.search_type_code, locale)} · {r.id}
                   </div>
                   <div className="mt-1 font-medium">{r.title}</div>
                   <div className="mt-1 text-xs text-muted-foreground">
@@ -308,13 +354,13 @@ export function AdminSearchesPanel({
                   </div>
                   <SearchTariffSummary
                     tariff={tariff}
-                    kind={r.search_type_code === "jobs" ? "job" : r.search_type_code === "people" ? "people" : "post"}
+                    kind={tariffKind(r.search_type_code)}
                     className="mt-2"
                   />
                 </div>
                 <div className="flex flex-wrap items-start justify-end gap-2">
                   <SearchRunButton
-                    kind={r.search_type_code === "jobs" ? "jobs" : r.search_type_code === "people" ? "people" : "posts"}
+                    kind={runKind(r.search_type_code)}
                     searchId={r.id}
                     userId={r.user_id}
                     disabled={saving}
@@ -376,10 +422,18 @@ export function AdminSearchesPanel({
                   onFormatChange={(format) => onDraft(r.id, { email_report_format: format })}
                 />
 
-                {r.search_type_code === "jobs" || r.search_type_code === "people" ? (
+                {r.search_type_code === "jobs" || r.search_type_code === "people" || r.search_type_code === "companies" ? (
                   <>
                     <div>
-                      <Label>{locale === "en" ? "Search query" : "Search query"}</Label>
+                      <Label>
+                        {r.search_type_code === "companies"
+                          ? locale === "en"
+                            ? "Search query (optional)"
+                            : "Поисковый запрос (необязательно)"
+                          : locale === "en"
+                            ? "Search query"
+                            : "Поисковый запрос"}
+                      </Label>
                       <input
                         className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
                         value={((draft.search_query ?? r.search_query) || "") as string}
@@ -407,6 +461,18 @@ export function AdminSearchesPanel({
                         editLabel={locale === "en" ? "Open in Prompts" : "Открыть в Промптах"}
                         editHref={{ pathname: "/admin/prompts", query: { user_id: r.user_id } }}
                         onChange={(id) => onDraft(r.id, { filter_prompt_id: id || null })}
+                      />
+                    ) : r.search_type_code === "companies" ? (
+                      <PromptPicker
+                        label={locale === "en" ? "Company prompt" : "Промпт компаний"}
+                        value={((draft.company_prompt_id ?? r.company_prompt_id) || "") as string}
+                        options={(promptsByUserId[r.user_id] || []).filter((p) => p.role === "companies")}
+                        fallbackBody={r.company_prompt}
+                        emptyLabel={locale === "en" ? "Not selected" : "Не выбран"}
+                        loading={Boolean(promptsLoadingByUserId[r.user_id])}
+                        editLabel={locale === "en" ? "Open in Prompts" : "Открыть в Промптах"}
+                        editHref={{ pathname: "/admin/prompts", query: { user_id: r.user_id } }}
+                        onChange={(id) => onDraft(r.id, { company_prompt_id: id || null })}
                       />
                     ) : (
                       <PromptPicker
@@ -483,17 +549,7 @@ export function AdminSearchesPanel({
                     </>
                   ) : (
                     <span className="text-muted-foreground/80">
-                      {r.search_type_code === "jobs"
-                        ? locale === "en"
-                          ? "Job search"
-                          : "Поиск вакансий"
-                        : r.search_type_code === "people"
-                          ? locale === "en"
-                            ? "People search"
-                            : "Поиск людей"
-                          : locale === "en"
-                            ? "Post search"
-                            : "Поиск постов"}
+                      {searchKindLabel(r.search_type_code, locale)}
                       {hasDraft ? ` · ${locale === "en" ? "unsaved changes" : "есть черновик"}` : null}
                     </span>
                   )}

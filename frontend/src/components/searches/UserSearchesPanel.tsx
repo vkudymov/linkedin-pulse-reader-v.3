@@ -21,7 +21,7 @@ import { Label } from "@/components/ui/label";
 import type { SearchTariffInfo } from "@/lib/searchTariffs";
 import { cn } from "@/lib/utils";
 
-type SearchTypeCode = "jobs" | "posts" | "people";
+type SearchTypeCode = "jobs" | "posts" | "people" | "companies";
 
 type SearchRow = {
   id: string;
@@ -37,10 +37,12 @@ type SearchRow = {
   search_prompt_id: string | null;
   comment_prompt_id: string | null;
   people_prompt_id: string | null;
+  company_prompt_id: string | null;
   filter_prompt: string | null;
   search_prompt: string | null;
   comment_prompt: string | null;
   people_prompt: string | null;
+  company_prompt: string | null;
   email_report_enabled?: boolean;
   email_report_format?: string | null;
   search_tariff_id?: string | null;
@@ -63,6 +65,7 @@ type CreateDraft = {
   search_prompt_id: string;
   comment_prompt_id: string;
   people_prompt_id: string;
+  company_prompt_id: string;
 };
 
 const EMPTY_CREATE: CreateDraft = {
@@ -76,19 +79,20 @@ const EMPTY_CREATE: CreateDraft = {
   search_prompt_id: "",
   comment_prompt_id: "",
   people_prompt_id: "",
+  company_prompt_id: "",
 };
 
 function asSearchType(value: string): SearchTypeCode {
-  if (value === "jobs" || value === "people") return value;
+  if (value === "jobs" || value === "people" || value === "companies") return value;
   return "posts";
 }
 
-function runKind(code: string): "jobs" | "posts" | "people" {
+function runKind(code: string): "jobs" | "posts" | "people" | "companies" {
   return asSearchType(code);
 }
 
 function tariffKind(code: string): "job" | "post" | "people" {
-  if (code === "jobs") return "job";
+  if (code === "jobs" || code === "companies") return "job";
   if (code === "people") return "people";
   return "post";
 }
@@ -126,7 +130,7 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
     if (optimisticFilters !== null) return;
     if (paramsType !== "all") return;
     const fromUrl = new URLSearchParams(window.location.search).get("type");
-    if (fromUrl !== "jobs" && fromUrl !== "people" && fromUrl !== "posts") return;
+    if (fromUrl !== "jobs" && fromUrl !== "people" && fromUrl !== "posts" && fromUrl !== "companies") return;
     setOptimisticFilters({
       type: fromUrl,
       status: paramsStatus,
@@ -152,7 +156,7 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
   const [creating, setCreating] = useState(false);
   const [createDraft, setCreateDraft] = useState<CreateDraft>(() => ({
     ...EMPTY_CREATE,
-    type: type === "people" || type === "jobs" || type === "posts" ? type : "jobs",
+    type: type === "people" || type === "jobs" || type === "posts" || type === "companies" ? type : "jobs",
   }));
 
   const queryString = useMemo(() => {
@@ -230,7 +234,7 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
   }, [load]);
 
   useEffect(() => {
-    if (type === "jobs" || type === "people" || type === "posts") {
+    if (type === "jobs" || type === "people" || type === "posts" || type === "companies") {
       setCreateDraft((d) => (d.type === type ? d : { ...d, type }));
     }
   }, [type]);
@@ -245,7 +249,8 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
     const search = prompts.filter((p) => p.role === "search");
     const comment = prompts.filter((p) => p.role === "comment");
     const people = prompts.filter((p) => p.role === "people");
-    return { filter, search, comment, people };
+    const companies = prompts.filter((p) => p.role === "companies");
+    return { filter, search, comment, people, companies };
   }, [prompts]);
 
   const onDraft = (id: string, patch: Partial<SearchRow>) => {
@@ -296,6 +301,9 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
       } else if (createDraft.type === "people") {
         payload.search_query = createDraft.search_query.trim();
         payload.people_prompt_id = createDraft.people_prompt_id;
+      } else if (createDraft.type === "companies") {
+        payload.search_query = createDraft.search_query.trim();
+        payload.company_prompt_id = createDraft.company_prompt_id;
       } else {
         payload.search_prompt_id = createDraft.search_prompt_id;
         payload.comment_prompt_id = createDraft.comment_prompt_id || null;
@@ -353,7 +361,9 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
       ? createDraft.search_query.trim().length > 0 && Boolean(createDraft.filter_prompt_id)
       : createDraft.type === "people"
         ? createDraft.search_query.trim().length > 0 && Boolean(createDraft.people_prompt_id)
-        : Boolean(createDraft.search_prompt_id));
+        : createDraft.type === "companies"
+          ? Boolean(createDraft.company_prompt_id)
+          : Boolean(createDraft.search_prompt_id));
 
   return (
     <div className="space-y-4">
@@ -365,13 +375,14 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
           onChange={(e) => {
             const next = e.target.value;
             pushFilters({ type: next });
-            if (next === "jobs" || next === "people" || next === "posts") {
+            if (next === "jobs" || next === "people" || next === "posts" || next === "companies") {
               setCreateDraft((d) => ({ ...d, type: next }));
             }
           }}
         >
           <option value="all">{locale === "en" ? "All" : "Все"}</option>
           <option value="jobs">{t("types.jobs")}</option>
+          <option value="companies">{t("types.companies")}</option>
           <option value="people">{t("types.people")}</option>
           <option value="posts">{t("types.posts")}</option>
         </LinkedInFilterSelect>
@@ -406,8 +417,8 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="md:col-span-2">
               <Label>{t("fields.type")}</Label>
-              <div className="mt-1 grid grid-cols-3 gap-2">
-                {(["jobs", "people", "posts"] as const).map((code) => (
+              <div className="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {(["jobs", "companies", "people", "posts"] as const).map((code) => (
                   <button
                     key={code}
                     type="button"
@@ -469,10 +480,12 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
                   </div>
                 ) : null}
               </>
-            ) : createDraft.type === "people" ? (
+            ) : createDraft.type === "people" || createDraft.type === "companies" ? (
               <>
                 <div>
-                  <Label>{t("fields.searchQuery")}</Label>
+                  <Label>
+                    {createDraft.type === "companies" ? t("fields.searchQueryOptional") : t("fields.searchQuery")}
+                  </Label>
                   <input
                     className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
                     value={createDraft.search_query}
@@ -480,17 +493,27 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
                   />
                 </div>
                 <PromptPicker
-                  label={t("fields.peoplePrompt")}
-                  value={createDraft.people_prompt_id}
-                  options={promptsByRole.people}
+                  label={createDraft.type === "companies" ? t("fields.companyPrompt") : t("fields.peoplePrompt")}
+                  value={createDraft.type === "companies" ? createDraft.company_prompt_id : createDraft.people_prompt_id}
+                  options={createDraft.type === "companies" ? promptsByRole.companies : promptsByRole.people}
                   emptyLabel={t("fields.noPrompt")}
                   editLabel={t("actions.editPrompt")}
-                  onChange={(id) => setCreateDraft((d) => ({ ...d, people_prompt_id: id }))}
+                  onChange={(id) =>
+                    setCreateDraft((d) =>
+                      d.type === "companies" ? { ...d, company_prompt_id: id } : { ...d, people_prompt_id: id },
+                    )
+                  }
                 />
-                {promptsByRole.people.length === 0 ? (
+                {(createDraft.type === "companies" ? promptsByRole.companies : promptsByRole.people).length === 0 ? (
                   <div className="md:col-span-2 text-xs text-muted-foreground">
                     <Link href="/prompts" className="underline underline-offset-4">
-                      {locale === "en" ? "Create a people prompt first." : "Сначала создай промпт людей."}
+                      {createDraft.type === "companies"
+                        ? locale === "en"
+                          ? "Create a company prompt first."
+                          : "Сначала создай промпт компаний."
+                        : locale === "en"
+                          ? "Create a people prompt first."
+                          : "Сначала создай промпт людей."}
                     </Link>
                   </div>
                 ) : null}
@@ -609,7 +632,7 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
                       <option value="paused">{locale === "en" ? "Paused" : "Пауза"}</option>
                     </select>
                   </div>
-                  {r.search_type_code === "people" ? null : (
+                  {r.search_type_code === "people" || r.search_type_code === "companies" ? null : (
                     <EmailReportFields
                       enabled={Boolean(draft.email_report_enabled ?? r.email_report_enabled)}
                       format={String(draft.email_report_format ?? r.email_report_format ?? "none")}
@@ -646,10 +669,14 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
                         onChange={(id) => onDraft(r.id, { filter_prompt_id: id })}
                       />
                     </>
-                  ) : r.search_type_code === "people" ? (
+                  ) : r.search_type_code === "people" || r.search_type_code === "companies" ? (
                     <>
                       <div>
-                        <Label>{t("fields.searchQuery")}</Label>
+                        <Label>
+                          {r.search_type_code === "companies"
+                            ? t("fields.searchQueryOptional")
+                            : t("fields.searchQuery")}
+                        </Label>
                         <input
                           className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
                           value={((draft.search_query ?? r.search_query) || "") as string}
@@ -657,13 +684,22 @@ export function UserSearchesPanel({ locale }: { locale: "ru" | "en" }) {
                         />
                       </div>
                       <PromptPicker
-                        label={t("fields.peoplePrompt")}
-                        value={((draft.people_prompt_id ?? r.people_prompt_id) || "") as string}
-                        options={promptsByRole.people}
-                        fallbackBody={r.people_prompt}
+                        label={r.search_type_code === "companies" ? t("fields.companyPrompt") : t("fields.peoplePrompt")}
+                        value={
+                          ((r.search_type_code === "companies"
+                            ? (draft.company_prompt_id ?? r.company_prompt_id)
+                            : (draft.people_prompt_id ?? r.people_prompt_id)) || "") as string
+                        }
+                        options={r.search_type_code === "companies" ? promptsByRole.companies : promptsByRole.people}
+                        fallbackBody={r.search_type_code === "companies" ? r.company_prompt : r.people_prompt}
                         emptyLabel={t("fields.noPrompt")}
                         editLabel={t("actions.editPrompt")}
-                        onChange={(id) => onDraft(r.id, { people_prompt_id: id })}
+                        onChange={(id) =>
+                          onDraft(
+                            r.id,
+                            r.search_type_code === "companies" ? { company_prompt_id: id } : { people_prompt_id: id },
+                          )
+                        }
                       />
                     </>
                   ) : (

@@ -219,10 +219,12 @@ class AdminSearchRow(BaseModel):
     search_prompt_id: str | None = None
     comment_prompt_id: str | None = None
     people_prompt_id: str | None = None
+    company_prompt_id: str | None = None
     filter_prompt: str | None = None
     search_prompt: str | None = None
     comment_prompt: str | None = None
     people_prompt: str | None = None
+    company_prompt: str | None = None
     prompts: list[AdminSearchPromptRow] = []
 
     user_full_name: str | None = None
@@ -256,10 +258,12 @@ class AdminSearchUpdate(BaseModel):
     search_prompt_id: str | None = None
     comment_prompt_id: str | None = None
     people_prompt_id: str | None = None
+    company_prompt_id: str | None = None
     filter_prompt: str | None = None
     search_prompt: str | None = None
     comment_prompt: str | None = None
     people_prompt: str | None = None
+    company_prompt: str | None = None
 
 
 class AdminPromptRow(BaseModel):

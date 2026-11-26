@@ -16,6 +16,11 @@ import type { AdminUserOption } from "@/lib/admin/users";
 import { cn } from "@/lib/utils";
 
 type SearchOption = { id: string; title: string };
+type RunKindFilter = "post" | "job" | "people" | "company";
+
+function isRunKindFilter(value: string): value is RunKindFilter {
+  return value === "post" || value === "job" || value === "people" || value === "company";
+}
 
 type SearchRunRow = {
   id: string;
@@ -85,17 +90,17 @@ export function AdminSearchRunsPanel({
   const [error, setError] = useState<string | null>(null);
   const [openPromptId, setOpenPromptId] = useState<string | null>(null);
 
-  const selectedSearchId = kind === "post" || kind === "job" || kind === "people" ? searchId : "";
+  const selectedSearchId = isRunKindFilter(kind) ? searchId : "";
 
   const searchOptionsKey =
-    userId && (kind === "post" || kind === "job" || kind === "people") ? `${userId}:${kind}` : null;
+    userId && isRunKindFilter(kind) ? `${userId}:${kind}` : null;
   const searchOptions = searchOptionsKey ? (searchOptionsByKey[searchOptionsKey] ?? []) : [];
 
   const queryString = useMemo(() => {
     const p = new URLSearchParams();
     if (userId) p.set("user_id", userId);
-    if (kind === "post" || kind === "job" || kind === "people") p.set("kind", kind);
-    if ((kind === "post" || kind === "job" || kind === "people") && searchId) p.set("search_id", searchId);
+    if (isRunKindFilter(kind)) p.set("kind", kind);
+    if (isRunKindFilter(kind) && searchId) p.set("search_id", searchId);
     if (status !== "all") p.set("status", status);
     if (order === "asc") p.set("order", "asc");
     p.set("limit", "50");
@@ -129,7 +134,9 @@ export function AdminSearchRunsPanel({
         ? `/api/admin/users/${encodeURIComponent(uid)}/post-searches`
         : k === "people"
           ? `/api/admin/searches?type=people&user_id=${encodeURIComponent(uid)}&limit=200`
-          : `/api/admin/users/${encodeURIComponent(uid)}/job-searches`;
+          : k === "company"
+            ? `/api/admin/searches?type=companies&user_id=${encodeURIComponent(uid)}&limit=200`
+            : `/api/admin/users/${encodeURIComponent(uid)}/job-searches`;
     let cancelled = false;
     void (async () => {
       try {
@@ -207,6 +214,7 @@ export function AdminSearchRunsPanel({
             <option value="post">{t("filters.posts")}</option>
             <option value="job">{t("filters.jobs")}</option>
             <option value="people">{t("filters.people")}</option>
+            <option value="company">{t("filters.companies")}</option>
           </LinkedInFilterSelect>
           <LinkedInFilterSelect
             aria-label={t("filters.search")}
@@ -215,7 +223,7 @@ export function AdminSearchRunsPanel({
             disabled={!userId || kind === "all"}
             onChange={(e) => {
               const id = e.target.value;
-              if (kind === "post" || kind === "job" || kind === "people") pushFilters({ search_id: id });
+              if (isRunKindFilter(kind)) pushFilters({ search_id: id });
             }}
           >
             <option value="">{t("filters.allSearches")}</option>
@@ -266,7 +274,7 @@ export function AdminSearchRunsPanel({
       <div className="space-y-3">
         {rows.map((row) => {
           const criteria =
-            row.kind === "job" || row.kind === "people"
+            row.kind === "job" || row.kind === "people" || row.kind === "company"
               ? [row.search_query, row.location].filter(Boolean).join(" · ")
               : [t("criteria.limit", { count: row.limit_count }), row.account_label].filter(Boolean).join(" · ");
           const promptsOpen = openPromptId === row.id;
@@ -281,7 +289,9 @@ export function AdminSearchRunsPanel({
                         ? t("kind.job")
                         : row.kind === "people"
                           ? t("kind.people")
-                          : t("kind.post")}
+                          : row.kind === "company"
+                            ? t("kind.company")
+                            : t("kind.post")}
                     </span>
                     <span
                       className={cn(
@@ -351,7 +361,13 @@ export function AdminSearchRunsPanel({
                   ) : null}
                   {row.filter_prompt ? (
                     <div>
-                      <p className="mb-1 font-medium">{t("prompts.filter")}</p>
+                      <p className="mb-1 font-medium">
+                        {row.kind === "company"
+                          ? t("prompts.companies")
+                          : row.kind === "people"
+                            ? t("prompts.people")
+                            : t("prompts.filter")}
+                      </p>
                       <pre className="whitespace-pre-wrap font-mono">{row.filter_prompt}</pre>
                     </div>
                   ) : null}

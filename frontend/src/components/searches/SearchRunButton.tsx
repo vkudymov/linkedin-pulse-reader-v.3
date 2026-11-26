@@ -24,7 +24,7 @@ export function SearchRunButton({
   disabled,
   onDone,
 }: {
-  kind: "posts" | "jobs" | "people";
+  kind: "posts" | "jobs" | "people" | "companies";
   searchId: string;
   userId?: string;
   disabled?: boolean;
@@ -36,7 +36,8 @@ export function SearchRunButton({
   const [status, setStatus] = useState<string | null>(null);
 
   const isAdmin = Boolean(userId);
-  const idleLabel = kind === "jobs" ? t("runJobs") : kind === "people" ? t("runPeople") : t("runPosts");
+  const idleLabel =
+    kind === "jobs" ? t("runJobs") : kind === "people" ? t("runPeople") : kind === "companies" ? t("runCompanies") : t("runPosts");
   const pendingLabel = t("running");
 
   async function start() {
@@ -49,18 +50,24 @@ export function SearchRunButton({
           ? `/api/admin/users/${encodeURIComponent(userId!)}/job-search/run`
           : kind === "people"
             ? `/api/admin/users/${encodeURIComponent(userId!)}/people-search/run`
-            : `/api/admin/users/${encodeURIComponent(userId!)}/post-search/run`
+            : kind === "companies"
+              ? `/api/admin/users/${encodeURIComponent(userId!)}/company-search/run`
+              : `/api/admin/users/${encodeURIComponent(userId!)}/post-search/run`
         : kind === "jobs"
           ? "/api/job-search/run"
           : kind === "people"
             ? "/api/people-search/run"
-            : "/api/post-search/run";
+            : kind === "companies"
+              ? "/api/company-search/run"
+              : "/api/post-search/run";
       const body =
         kind === "jobs"
           ? { job_search_id: searchId }
           : kind === "people"
             ? { people_search_id: searchId }
-            : { post_search_id: searchId };
+            : kind === "companies"
+              ? { company_search_id: searchId }
+              : { post_search_id: searchId };
       const runResp = await fetch(runUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -71,7 +78,15 @@ export function SearchRunButton({
       if (!runResp.ok || !runJson?.session_id) {
         throw new Error(
           runJson?.message ||
-            t(kind === "jobs" ? "errors.startJobs" : kind === "people" ? "errors.startPeople" : "errors.startPosts"),
+          t(
+            kind === "jobs"
+              ? "errors.startJobs"
+              : kind === "people"
+                ? "errors.startPeople"
+                : kind === "companies"
+                  ? "errors.startCompanies"
+                  : "errors.startPosts",
+          ),
         );
       }
       setStatus(runJson.status ?? "running");
@@ -81,12 +96,16 @@ export function SearchRunButton({
           ? `/api/admin/users/${encodeURIComponent(userId!)}/job-search/run/${encodeURIComponent(runJson.session_id)}`
           : kind === "people"
             ? `/api/admin/users/${encodeURIComponent(userId!)}/people-search/run/${encodeURIComponent(runJson.session_id)}`
-            : `/api/admin/users/${encodeURIComponent(userId!)}/post-search/run/${encodeURIComponent(runJson.session_id)}`
+            : kind === "companies"
+              ? `/api/admin/users/${encodeURIComponent(userId!)}/company-search/run/${encodeURIComponent(runJson.session_id)}`
+              : `/api/admin/users/${encodeURIComponent(userId!)}/post-search/run/${encodeURIComponent(runJson.session_id)}`
         : kind === "jobs"
           ? `/api/job-search/run/${encodeURIComponent(runJson.session_id)}`
           : kind === "people"
             ? `/api/people-search/run/${encodeURIComponent(runJson.session_id)}`
-            : `/api/post-search/run/${encodeURIComponent(runJson.session_id)}`;
+            : kind === "companies"
+              ? `/api/company-search/run/${encodeURIComponent(runJson.session_id)}`
+              : `/api/post-search/run/${encodeURIComponent(runJson.session_id)}`;
 
       for (let attempt = 0; attempt < 600; attempt += 1) {
         await sleep(1000);
@@ -100,7 +119,16 @@ export function SearchRunButton({
         }
         if (stJson.status === "error" || stJson.status === "lost") {
           throw new Error(
-            stJson.message || t(kind === "jobs" ? "errors.runJobs" : kind === "people" ? "errors.runPeople" : "errors.runPosts"),
+            stJson.message ||
+            t(
+              kind === "jobs"
+                ? "errors.runJobs"
+                : kind === "people"
+                  ? "errors.runPeople"
+                  : kind === "companies"
+                    ? "errors.runCompanies"
+                    : "errors.runPosts",
+            ),
           );
         }
       }
@@ -109,7 +137,15 @@ export function SearchRunButton({
       setError(
         e instanceof Error
           ? e.message
-          : t(kind === "jobs" ? "errors.startJobs" : kind === "people" ? "errors.startPeople" : "errors.startPosts"),
+          : t(
+            kind === "jobs"
+              ? "errors.startJobs"
+              : kind === "people"
+                ? "errors.startPeople"
+                : kind === "companies"
+                  ? "errors.startCompanies"
+                  : "errors.startPosts",
+          ),
       );
     } finally {
       setPending(false);

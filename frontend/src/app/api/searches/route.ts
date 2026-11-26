@@ -33,7 +33,7 @@ export async function GET(request: Request) {
       { count: "exact" },
     )
     .eq("user_id", data.user.id);
-  if (type === "jobs" || type === "posts" || type === "people") {
+  if (type === "jobs" || type === "posts" || type === "people" || type === "companies") {
     const typeId = await getSearchTypeId(supabase, type);
     req = req.eq("search_type_id", typeId);
   }
@@ -60,7 +60,10 @@ export async function POST(request: Request) {
     return new Response("invalid json", { status: 400 });
   }
   const body = (json && typeof json === "object" ? json : {}) as Record<string, unknown>;
-  const type = body.type === "jobs" || body.type === "posts" || body.type === "people" ? body.type : null;
+  const type =
+    body.type === "jobs" || body.type === "posts" || body.type === "people" || body.type === "companies"
+      ? body.type
+      : null;
   const title = typeof body.title === "string" ? body.title.trim() : "";
   if (!type || !title) return Response.json({ ok: false, error: "invalid payload" }, { status: 400 });
 
@@ -93,6 +96,16 @@ export async function POST(request: Request) {
     if (!owned) return Response.json({ ok: false, error: "people prompt not found" }, { status: 400 });
     payload.search_query = searchQuery;
     payload.people_prompt_id = owned;
+  } else if (type === "companies") {
+    const searchQuery = typeof body.search_query === "string" ? body.search_query.trim() : "";
+    const companyPromptId = typeof body.company_prompt_id === "string" ? body.company_prompt_id.trim() : "";
+    if (!companyPromptId) {
+      return Response.json({ ok: false, error: "company_prompt_id is required" }, { status: 400 });
+    }
+    const owned = await requireOwnedPrompt(supabase, data.user.id, companyPromptId, "companies");
+    if (!owned) return Response.json({ ok: false, error: "company prompt not found" }, { status: 400 });
+    payload.search_query = searchQuery || null;
+    payload.company_prompt_id = owned;
   } else {
     const searchPromptId = typeof body.search_prompt_id === "string" ? body.search_prompt_id.trim() : "";
     if (!searchPromptId) return Response.json({ ok: false, error: "search_prompt_id is required" }, { status: 400 });

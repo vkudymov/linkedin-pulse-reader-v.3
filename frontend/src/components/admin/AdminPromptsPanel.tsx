@@ -171,6 +171,7 @@ export function AdminPromptsPanel({
           <option value="jobs">{locale === "en" ? "Jobs" : "Вакансии"}</option>
           <option value="posts">{locale === "en" ? "Posts" : "Посты"}</option>
           <option value="people">{locale === "en" ? "People" : "Люди"}</option>
+          <option value="companies">{locale === "en" ? "Companies" : "Компании"}</option>
         </LinkedInFilterSelect>
         <LinkedInFilterSelect
           aria-label={locale === "en" ? "Role" : "Роль"}
@@ -183,6 +184,7 @@ export function AdminPromptsPanel({
           <option value="search">search</option>
           <option value="comment">comment</option>
           <option value="people">people</option>
+          <option value="companies">companies</option>
         </LinkedInFilterSelect>
         <LinkedInFilterInput
           aria-label={locale === "en" ? "Body contains" : "Body содержит"}
@@ -230,7 +232,11 @@ export function AdminPromptsPanel({
                     ? locale === "en"
                       ? "People prompt"
                       : "Промпт людей"
-                    : r.role;
+                    : r.role === "companies"
+                      ? locale === "en"
+                        ? "Company prompt"
+                        : "Промпт компаний"
+                      : r.role;
           return (
             <div key={r.id} className="rounded-lg border border-border bg-card p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">

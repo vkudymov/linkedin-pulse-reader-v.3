@@ -17,7 +17,7 @@ jobs  posts people
 
 `linkedin-search-core` does not import jobs, posts, or people. Jobs, posts, and people do not import each other.
 
-The worker package `linkedin-client` remains the facade used by `run_job_search.py`, `run_post_search.py`, `run_people_search.py`, and the API. It delegates to these libraries.
+The worker package `linkedin-client` remains the facade used by `run_job_search.py`, `run_post_search.py`, `run_people_search.py`, `run_company_search.py`, and the API. It delegates to these libraries.
 
 ## Installation
 
@@ -28,9 +28,10 @@ pip install linkedin-search-core
 pip install linkedin-search-jobs
 pip install linkedin-pulse-search-posts
 pip install linkedin-search-people
+pip install linkedin-search-companies
 ```
 
-`linkedin-search-jobs`, `linkedin-pulse-search-posts`, and `linkedin-search-people` install `linkedin-search-core` automatically.
+`linkedin-search-jobs`, `linkedin-pulse-search-posts`, `linkedin-search-people`, and `linkedin-search-companies` install `linkedin-search-core` automatically.
 
 ## Local install
 
@@ -41,6 +42,7 @@ pip install -e packages/linkedin-search-core
 pip install -e packages/linkedin-search-jobs
 pip install -e packages/linkedin-search-posts
 pip install -e packages/linkedin-search-people
+pip install -e packages/linkedin-search-companies
 ```
 
-Install core before jobs, posts, or people so the package-name dependency resolves from the local checkout.
+Install core before jobs, posts, people, or companies so the package-name dependency resolves from the local checkout.

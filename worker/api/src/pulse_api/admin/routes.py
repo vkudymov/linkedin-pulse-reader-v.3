@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -8,12 +9,23 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from ..deps.auth import require_user_id
 from ..job_search.schemas import JobSearchRunResponse, JobSearchStartRequest
 from ..job_search.sessions import JobSearchSessionManager
+from ..company_search.schemas import CompanySearchRunResponse, CompanySearchStartRequest
+from ..company_search.sessions import CompanySearchSessionManager
 from ..people_search.schemas import PeopleSearchRunResponse, PeopleSearchStartRequest
 from ..people_search.sessions import PeopleSearchSessionManager
 from ..post_search.schemas import PostSearchRunResponse
 from ..post_search.sessions import PostSearchSessionManager
-from ..search_quota import SearchQuotaError, charge_post_search_quota_after_start, raise_for_quota
-from ..search_runs.helpers import start_job_search_session, start_people_search_session, start_post_search_session
+from ..search_quota import (
+    SearchQuotaError,
+    charge_post_search_quota_after_start,
+    raise_for_quota,
+)
+from ..search_runs.helpers import (
+    start_company_search_session,
+    start_job_search_session,
+    start_people_search_session,
+    start_post_search_session,
+)
 from ..search_runs.status import poll_search_run
 from ..settings import get_settings
 from .schemas import (
@@ -42,9 +54,11 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
+log = logging.getLogger(__name__)
 _admin_sessions = PostSearchSessionManager()
 _admin_job_sessions = JobSearchSessionManager()
 _admin_people_sessions = PeopleSearchSessionManager()
+_admin_company_sessions = CompanySearchSessionManager()
 
 
 def _get_service_client() -> Any:
@@ -61,11 +75,20 @@ def _search_type_id(*, client: Any, code: str) -> str:
     cached = _SEARCH_TYPE_ID_CACHE.get(code)
     if cached:
         return cached
-    resp = client.table("search_types").select("id").eq("code", code).maybe_single().execute()
+    resp = (
+        client.table("search_types")
+        .select("id")
+        .eq("code", code)
+        .maybe_single()
+        .execute()
+    )
     row = getattr(resp, "data", None)
     tid = str(row.get("id") or "") if isinstance(row, dict) else ""
     if not tid:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Missing search_types: {code}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Missing search_types: {code}",
+        )
     _SEARCH_TYPE_ID_CACHE[code] = tid
     return tid
 
@@ -85,7 +108,11 @@ def _job_row_from_search(*, search_row: dict[str, Any]) -> dict[str, Any]:
 def _post_prompts_from_search(*, search_row: dict[str, Any]) -> tuple[str, str | None]:
     sp = search_row.get("search_prompt")
     cp = search_row.get("comment_prompt")
-    search_prompt = str(sp.get("body") or "") if isinstance(sp, dict) and isinstance(sp.get("body"), str) else ""
+    search_prompt = (
+        str(sp.get("body") or "")
+        if isinstance(sp, dict) and isinstance(sp.get("body"), str)
+        else ""
+    )
     comment_prompt: str | None = None
     if isinstance(cp, dict) and isinstance(cp.get("body"), str):
         comment_prompt = str(cp.get("body") or "") or None
@@ -100,6 +127,7 @@ def _admin_search_row_from_search(*, search_row: dict[str, Any]) -> dict[str, An
     sp = search_row.get("search_prompt")
     cp = search_row.get("comment_prompt")
     pp = search_row.get("people_prompt")
+    cop = search_row.get("company_prompt")
     prompts_list: list[dict[str, Any]] = []
     if isinstance(fp, dict) and fp.get("id"):
         prompts_list.append(fp)
@@ -109,11 +137,14 @@ def _admin_search_row_from_search(*, search_row: dict[str, Any]) -> dict[str, An
         prompts_list.append(cp)
     if isinstance(pp, dict) and pp.get("id"):
         prompts_list.append(pp)
+    if isinstance(cop, dict) and cop.get("id"):
+        prompts_list.append(cop)
 
     filter_prompt = None
     search_prompt = None
     comment_prompt = None
     people_prompt = None
+    company_prompt = None
     if search_type_code == "jobs":
         if isinstance(fp, dict) and isinstance(fp.get("body"), str):
             filter_prompt = str(fp.get("body") or "")
@@ -125,6 +156,9 @@ def _admin_search_row_from_search(*, search_row: dict[str, Any]) -> dict[str, An
     elif search_type_code == "people":
         if isinstance(pp, dict) and isinstance(pp.get("body"), str):
             people_prompt = str(pp.get("body") or "")
+    elif search_type_code == "companies":
+        if isinstance(cop, dict) and isinstance(cop.get("body"), str):
+            company_prompt = str(cop.get("body") or "")
 
     out = dict(search_row)
     out.pop("search_type_id", None)
@@ -132,24 +166,27 @@ def _admin_search_row_from_search(*, search_row: dict[str, Any]) -> dict[str, An
     out.pop("search_prompt", None)
     out.pop("comment_prompt", None)
     out.pop("people_prompt", None)
+    out.pop("company_prompt", None)
     out["search_type_code"] = search_type_code
     out["prompts"] = prompts_list
     out["filter_prompt"] = filter_prompt
     out["search_prompt"] = search_prompt
     out["comment_prompt"] = comment_prompt
     out["people_prompt"] = people_prompt
+    out["company_prompt"] = company_prompt
     return out
 
 
 _SEARCH_ROW_SELECT = (
     "id,user_id,title,status,last_run_at,search_tariff_id,email_report_enabled,email_report_format,"
     "search_query,location,linkedin_filters,account_label,created_at,updated_at,"
-    "filter_prompt_id,search_prompt_id,comment_prompt_id,people_prompt_id,"
+    "filter_prompt_id,search_prompt_id,comment_prompt_id,people_prompt_id,company_prompt_id,"
     "search_types!inner(code),"
     "filter_prompt:prompts!searches_filter_prompt_id_fkey(id,role,title,body,created_at,updated_at),"
     "search_prompt:prompts!searches_search_prompt_id_fkey(id,role,title,body,created_at,updated_at),"
     "comment_prompt:prompts!searches_comment_prompt_id_fkey(id,role,title,body,created_at,updated_at),"
-    "people_prompt:prompts!searches_people_prompt_id_fkey(id,role,title,body,created_at,updated_at)"
+    "people_prompt:prompts!searches_people_prompt_id_fkey(id,role,title,body,created_at,updated_at),"
+    "company_prompt:prompts!searches_company_prompt_id_fkey(id,role,title,body,created_at,updated_at)"
 )
 
 
@@ -171,7 +208,9 @@ def _update_or_create_prompt(
 ) -> str:
     now = datetime.now(timezone.utc).isoformat()
     if prompt_id:
-        client.table("prompts").update({"body": body, "updated_at": now}).eq("id", prompt_id).eq("user_id", user_id).execute()
+        client.table("prompts").update({"body": body, "updated_at": now}).eq(
+            "id", prompt_id
+        ).eq("user_id", user_id).execute()
         return prompt_id
     ins = (
         client.table("prompts")
@@ -205,9 +244,14 @@ def _require_own_prompt(*, client: Any, user_id: str, prompt_id: str, role: str)
     )
     row = getattr(resp, "data", None)
     if not isinstance(row, dict) or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Prompt not found.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Prompt not found."
+        )
     if str(row.get("role") or "") != role:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Prompt role must be {role}.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Prompt role must be {role}.",
+        )
     return str(row["id"])
 
 
@@ -222,11 +266,16 @@ def _ensure_not_blocked(*, user_id: str) -> None:
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Profile check failed.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Profile check failed.",
+        ) from e
     row = getattr(resp, "data", None)
     is_blocked = bool(row.get("is_blocked")) if isinstance(row, dict) else False
     if is_blocked:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Пользователь заблокирован.")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Пользователь заблокирован."
+        )
 
 
 def require_admin_user_id(user_id: str = Depends(require_user_id)) -> str:
@@ -240,7 +289,10 @@ def require_admin_user_id(user_id: str = Depends(require_user_id)) -> str:
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Admin check failed.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Admin check failed.",
+        ) from e
 
     row = getattr(resp, "data", None)
     is_admin = bool(row.get("is_admin")) if isinstance(row, dict) else False
@@ -255,29 +307,45 @@ def list_users(_: str = Depends(require_admin_user_id)) -> list[AdminUserRow]:
 
     # Human profiles (DB)
     try:
-        prof_resp = client.table("user_profiles").select("id,full_name,created_at").execute()
+        prof_resp = (
+            client.table("user_profiles").select("id,full_name,created_at").execute()
+        )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load profiles.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load profiles.",
+        ) from e
 
     profiles_raw = getattr(prof_resp, "data", None)
     profiles: list[dict[str, Any]] = (
-        [p for p in profiles_raw if isinstance(p, dict)] if isinstance(profiles_raw, list) else []
+        [p for p in profiles_raw if isinstance(p, dict)]
+        if isinstance(profiles_raw, list)
+        else []
     )
-    profile_by_id: dict[str, dict[str, Any]] = {p.get("id"): p for p in profiles if p.get("id")}
+    profile_by_id: dict[str, dict[str, Any]] = {
+        p.get("id"): p for p in profiles if p.get("id")
+    }
 
     # Admin state (DB)
     try:
-        st_resp = client.table("user_admin_state").select(
-            "id,is_admin,is_blocked,blocked_at,post_search_run_count"
-        ).execute()
+        st_resp = (
+            client.table("user_admin_state")
+            .select("id,is_admin,is_blocked,blocked_at,post_search_run_count")
+            .execute()
+        )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load admin state.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load admin state.",
+        ) from e
 
     st_raw = getattr(st_resp, "data", None)
     states: list[dict[str, Any]] = (
         [s for s in st_raw if isinstance(s, dict)] if isinstance(st_raw, list) else []
     )
-    state_by_id: dict[str, dict[str, Any]] = {s.get("id"): s for s in states if s.get("id")}
+    state_by_id: dict[str, dict[str, Any]] = {
+        s.get("id"): s for s in states if s.get("id")
+    }
 
     # Auth users (email)
     emails_by_id: dict[str, str] = {}
@@ -360,10 +428,15 @@ def get_user_profile_details(
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load profile.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load profile.",
+        ) from e
     row = getattr(resp, "data", None)
     if not isinstance(row, dict) or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found."
+        )
     try:
         st_resp = (
             client.table("user_admin_state")
@@ -397,18 +470,39 @@ def _first_updated_row(resp: Any) -> dict[str, Any] | None:
     return None
 
 
+def _load_admin_search_row(*, client: Any, search_id: str) -> dict[str, Any] | None:
+    resp = (
+        client.table("searches")
+        .select(_SEARCH_ROW_SELECT)
+        .eq("id", search_id)
+        .maybe_single()
+        .execute()
+    )
+    row = getattr(resp, "data", None)
+    if isinstance(row, dict) and row.get("id"):
+        return row
+    return None
+
+
 def _load_user_names(*, client: Any, user_ids: list[str]) -> dict[str, str | None]:
     if not user_ids:
         return {}
     try:
-        prof = client.table("user_profiles").select("id,full_name").in_("id", user_ids).execute()
+        prof = (
+            client.table("user_profiles")
+            .select("id,full_name")
+            .in_("id", user_ids)
+            .execute()
+        )
         data = getattr(prof, "data", None)
         if not isinstance(data, list):
             return {}
         out: dict[str, str | None] = {}
         for p in data:
             if isinstance(p, dict) and p.get("id"):
-                out[str(p["id"])] = p.get("full_name") if isinstance(p.get("full_name"), str) else None
+                out[str(p["id"])] = (
+                    p.get("full_name") if isinstance(p.get("full_name"), str) else None
+                )
         return out
     except Exception:
         return {}
@@ -425,7 +519,9 @@ def _to_nullable_date(v: str | None) -> str | None:
         date.fromisoformat(s)
         return s  # type: ignore[return-value]
     except Exception:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid date_of_birth.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid date_of_birth."
+        )
 
 
 @router.post("/users/{target_user_id}/profile")
@@ -451,18 +547,25 @@ def update_user_profile_details(
     try:
         resp = client.table("user_profiles").upsert(payload).execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update profile.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update profile.",
+        ) from e
     if err := getattr(resp, "error", None):
         msg = getattr(err, "message", None)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(msg if isinstance(msg, str) and msg else "Failed to update profile."),
+            detail=(
+                msg if isinstance(msg, str) and msg else "Failed to update profile."
+            ),
         )
     return {"ok": True}
 
 
 @router.get("/search-tariffs", response_model=list[AdminSearchTariffRow])
-def list_search_tariffs(_: str = Depends(require_admin_user_id)) -> list[AdminSearchTariffRow]:
+def list_search_tariffs(
+    _: str = Depends(require_admin_user_id),
+) -> list[AdminSearchTariffRow]:
     client = _get_service_client()
     try:
         resp = (
@@ -473,7 +576,10 @@ def list_search_tariffs(_: str = Depends(require_admin_user_id)) -> list[AdminSe
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load search tariffs.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load search tariffs.",
+        ) from e
     data = getattr(resp, "data", None)
     rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     return [AdminSearchTariffRow(**r) for r in rows]
@@ -489,50 +595,77 @@ def create_search_tariff(
     try:
         resp = client.table("search_tariffs").insert(payload).execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create search tariff.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create search tariff.",
+        ) from e
     row = getattr(resp, "data", None)
     if isinstance(row, list) and row and isinstance(row[0], dict):
         return AdminSearchTariffRow(**row[0])
     if isinstance(row, dict):
         return AdminSearchTariffRow(**row)
-    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid create response.")
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid create response."
+    )
 
 
 @router.patch("/search-tariffs/{tariff_id}", response_model=AdminSearchTariffRow)
 def update_search_tariff(
-    tariff_id: str, body: AdminSearchTariffUpdate, _: str = Depends(require_admin_user_id)
+    tariff_id: str,
+    body: AdminSearchTariffUpdate,
+    _: str = Depends(require_admin_user_id),
 ) -> AdminSearchTariffRow:
     client = _get_service_client()
     patch = {k: v for k, v in body.model_dump().items() if v is not None}
     patch["updated_at"] = datetime.now(timezone.utc).isoformat()
     try:
-        resp = client.table("search_tariffs").update(patch).eq("id", tariff_id).execute()
+        resp = (
+            client.table("search_tariffs").update(patch).eq("id", tariff_id).execute()
+        )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update search tariff.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update search tariff.",
+        ) from e
     data = getattr(resp, "data", None)
     if isinstance(data, list) and data and isinstance(data[0], dict):
         return AdminSearchTariffRow(**data[0])
     if isinstance(data, dict):
         return AdminSearchTariffRow(**data)
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tariff not found.")
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND, detail="Tariff not found."
+    )
 
 
 @router.delete("/search-tariffs/{tariff_id}")
-def delete_search_tariff(tariff_id: str, _: str = Depends(require_admin_user_id)) -> dict[str, Any]:
+def delete_search_tariff(
+    tariff_id: str, _: str = Depends(require_admin_user_id)
+) -> dict[str, Any]:
     client = _get_service_client()
     try:
-        count_resp = client.table("search_tariffs").select("id", count="exact").execute()
+        count_resp = (
+            client.table("search_tariffs").select("id", count="exact").execute()
+        )
         total = getattr(count_resp, "count", None)
         if isinstance(total, int) and total <= 1:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Нельзя удалить последний тариф.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Нельзя удалить последний тариф.",
+            )
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to check tariffs.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to check tariffs.",
+        ) from e
     try:
         client.table("search_tariffs").delete().eq("id", tariff_id).execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to delete search tariff.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete search tariff.",
+        ) from e
     return {"ok": True}
 
 
@@ -551,7 +684,10 @@ def update_user_search_tariff(
     try:
         client.table("user_admin_state").upsert(payload).execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update user tariff.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update user tariff.",
+        ) from e
     return {"ok": True}
 
 
@@ -565,6 +701,7 @@ _COMMENT_REQUIRED_MARKERS = [
 
 _JOB_SEARCH_REQUIRED_MARKER = "<<<JOB_TEXT>>>"
 _PEOPLE_SEARCH_REQUIRED_MARKER = "<<<PROFILE_TEXT>>>"
+_COMPANY_SEARCH_REQUIRED_MARKER = "<<<COMPANY_TEXT>>>"
 
 
 def _missing_markers(value: str, markers: list[str]) -> list[str]:
@@ -572,11 +709,15 @@ def _missing_markers(value: str, markers: list[str]) -> list[str]:
     return [m for m in markers if m not in v]
 
 
-def _validate_prompts(*, search_prompt: str | None, comment_prompt: str | None) -> tuple[str, str | None]:
+def _validate_prompts(
+    *, search_prompt: str | None, comment_prompt: str | None
+) -> tuple[str, str | None]:
     s = _to_nullable_trimmed_string(search_prompt)
     c = _to_nullable_trimmed_string(comment_prompt)
     if not s:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Промпт поиска обязателен.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Промпт поиска обязателен."
+        )
     if _SEARCH_REQUIRED_MARKER not in s:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -594,9 +735,14 @@ def _require_non_empty_string(v: str | None, *, field: str) -> str | None:
     if v is None:
         return None
     if not isinstance(v, str):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid {field}.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid {field}."
+        )
     if not (s := v.strip()):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{field} must be non-empty.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{field} must be non-empty.",
+        )
     return s
 
 
@@ -604,9 +750,14 @@ def _validate_job_search_filter_prompt(v: str | None) -> str | None:
     if v is None:
         return None
     if not isinstance(v, str):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filter_prompt.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filter_prompt."
+        )
     if not (s := v.strip()):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="filter_prompt must be non-empty.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="filter_prompt must be non-empty.",
+        )
     if _JOB_SEARCH_REQUIRED_MARKER not in s:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -619,13 +770,38 @@ def _validate_people_search_prompt(v: str | None) -> str | None:
     if v is None:
         return None
     if not isinstance(v, str):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid people_prompt.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid people_prompt."
+        )
     if not (s := v.strip()):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="people_prompt must be non-empty.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="people_prompt must be non-empty.",
+        )
     if _PEOPLE_SEARCH_REQUIRED_MARKER not in s:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"people_prompt must contain marker {_PEOPLE_SEARCH_REQUIRED_MARKER}.",
+        )
+    return s
+
+
+def _validate_company_search_prompt(v: str | None) -> str | None:
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid company_prompt."
+        )
+    if not (s := v.strip()):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="company_prompt must be non-empty.",
+        )
+    if _COMPANY_SEARCH_REQUIRED_MARKER not in s:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"company_prompt must contain marker {_COMPANY_SEARCH_REQUIRED_MARKER}.",
         )
     return s
 
@@ -637,7 +813,10 @@ def _validate_email_report_format(v: str | None) -> str | None:
     if v is None:
         return None
     if not isinstance(v, str):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid email_report_format.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid email_report_format.",
+        )
     s = v.strip().lower()
     if s not in _EMAIL_REPORT_FORMATS:
         raise HTTPException(
@@ -647,7 +826,9 @@ def _validate_email_report_format(v: str | None) -> str | None:
     return s
 
 
-def _resolve_tariff_email_reports_enabled(*, client: Any, tariff_id: str | None) -> bool:
+def _resolve_tariff_email_reports_enabled(
+    *, client: Any, tariff_id: str | None
+) -> bool:
     """
     Best-effort: read search_tariffs.email_reports_enabled.
     Falls back to default tariff if tariff_id is missing/invalid.
@@ -698,7 +879,10 @@ def get_user_prompts_details(
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load prompts.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load prompts.",
+        ) from e
     # Row may not exist yet for legacy users; return empty record shape.
     if not isinstance((row := getattr(resp, "data", None)), dict) or not row.get("id"):
         return AdminUserPromptsDetails(id=target_user_id)
@@ -724,17 +908,24 @@ def update_user_prompts_details(
     try:
         resp = client.table("user_prompts").upsert(payload).execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update prompts.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update prompts.",
+        ) from e
     if err := getattr(resp, "error", None):
         msg = getattr(err, "message", None)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(msg if isinstance(msg, str) and msg else "Failed to update prompts."),
+            detail=(
+                msg if isinstance(msg, str) and msg else "Failed to update prompts."
+            ),
         )
     return {"ok": True}
 
 
-@router.get("/users/{target_user_id}/job-searches", response_model=list[AdminJobSearchRow])
+@router.get(
+    "/users/{target_user_id}/job-searches", response_model=list[AdminJobSearchRow]
+)
 def list_user_job_searches(
     target_user_id: str, _: str = Depends(require_admin_user_id)
 ) -> list[AdminJobSearchRow]:
@@ -753,17 +944,23 @@ def list_user_job_searches(
         )
     except Exception as e:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load job searches."
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load job searches.",
         ) from e
     rows_raw = getattr(resp, "data", None)
     rows: list[dict[str, Any]] = (
-        [r for r in rows_raw if isinstance(r, dict)] if isinstance(rows_raw, list) else []
+        [r for r in rows_raw if isinstance(r, dict)]
+        if isinstance(rows_raw, list)
+        else []
     )
     mapped = [_job_row_from_search(search_row=r) for r in rows if r.get("id")]
     return [AdminJobSearchRow(**r) for r in mapped if r.get("id")]
 
 
-@router.patch("/users/{target_user_id}/job-searches/{job_search_id}", response_model=AdminJobSearchRow)
+@router.patch(
+    "/users/{target_user_id}/job-searches/{job_search_id}",
+    response_model=AdminJobSearchRow,
+)
 def update_user_job_search(
     target_user_id: str,
     job_search_id: str,
@@ -807,7 +1004,11 @@ def update_user_job_search(
     if wants_email or wants_format:
         effective_tariff_id: str | None = None
         if "search_tariff_id" in payload:
-            effective_tariff_id = payload.get("search_tariff_id") if isinstance(payload.get("search_tariff_id"), str) else None
+            effective_tariff_id = (
+                payload.get("search_tariff_id")
+                if isinstance(payload.get("search_tariff_id"), str)
+                else None
+            )
         else:
             try:
                 st = (
@@ -820,11 +1021,15 @@ def update_user_job_search(
                     .execute()
                 )
                 row = getattr(st, "data", None)
-                effective_tariff_id = row.get("search_tariff_id") if isinstance(row, dict) else None
+                effective_tariff_id = (
+                    row.get("search_tariff_id") if isinstance(row, dict) else None
+                )
             except Exception:
                 effective_tariff_id = None
 
-        if not _resolve_tariff_email_reports_enabled(client=client, tariff_id=effective_tariff_id):
+        if not _resolve_tariff_email_reports_enabled(
+            client=client, tariff_id=effective_tariff_id
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Tariff does not allow email reports.",
@@ -847,12 +1052,15 @@ def update_user_job_search(
         )
     except Exception as e:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update job search."
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update job search.",
         ) from e
 
     row = _first_updated_row(resp)
     if not row or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job search not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Job search not found."
+        )
     if prompt_to_save is not None:
         try:
             cur_pid = str(row.get("filter_prompt_id") or "") or None
@@ -865,10 +1073,13 @@ def update_user_job_search(
                 title=str(row.get("title") or "Filter prompt"),
             )
             if pid != cur_pid:
-                client.table("searches").update({"filter_prompt_id": pid}).eq("id", job_search_id).eq("user_id", target_user_id).execute()
+                client.table("searches").update({"filter_prompt_id": pid}).eq(
+                    "id", job_search_id
+                ).eq("user_id", target_user_id).execute()
         except Exception as e:
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update job prompt."
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to update job prompt.",
             ) from e
         # Re-fetch with prompt link to return consistent row
         resp2 = (
@@ -909,15 +1120,20 @@ def delete_user_job_search(
         )
     except Exception as e:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to delete job search."
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete job search.",
         ) from e
     row = _first_updated_row(resp)
     if not row or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job search not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Job search not found."
+        )
     return {"ok": True}
 
 
-@router.post("/users/{target_user_id}/post-search/run", response_model=PostSearchRunResponse)
+@router.post(
+    "/users/{target_user_id}/post-search/run", response_model=PostSearchRunResponse
+)
 def admin_start_post_search_run(
     target_user_id: str,
     req: AdminPostSearchStartRequest,
@@ -939,11 +1155,14 @@ def admin_start_post_search_run(
             )
         except Exception as e:
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load post search."
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to load post search.",
             ) from e
         row = getattr(resp, "data", None)
         if not isinstance(row, dict) or not row.get("id"):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post search not found.")
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Post search not found."
+            )
     else:
         # Backward-compatible default: pick the oldest post_search for this user.
         try:
@@ -959,11 +1178,14 @@ def admin_start_post_search_run(
             )
         except Exception as e:
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load post search."
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to load post search.",
             ) from e
         row = getattr(resp, "data", None)
         if not isinstance(row, dict) or not row.get("id"):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post search not found.")
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Post search not found."
+            )
         post_search_id = str(row.get("id"))
 
     _ensure_not_blocked(user_id=target_user_id)
@@ -983,10 +1205,15 @@ def admin_start_post_search_run(
         )
     except SearchQuotaError as exc:
         raise_for_quota(exc)
-    return PostSearchRunResponse(session_id=sess.session_id, status=sess.status, message=sess.message)
+    return PostSearchRunResponse(
+        session_id=sess.session_id, status=sess.status, message=sess.message
+    )
 
 
-@router.get("/users/{target_user_id}/post-search/run/{session_id}", response_model=PostSearchRunResponse)
+@router.get(
+    "/users/{target_user_id}/post-search/run/{session_id}",
+    response_model=PostSearchRunResponse,
+)
 def admin_get_post_search_status(
     target_user_id: str,
     session_id: str,
@@ -995,10 +1222,14 @@ def admin_get_post_search_status(
     polled = poll_search_run(
         user_id=target_user_id,
         session_id=session_id,
-        executor_alive=_admin_sessions.owns(user_id=target_user_id, session_id=session_id),
+        executor_alive=_admin_sessions.owns(
+            user_id=target_user_id, session_id=session_id
+        ),
     )
     if polled is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found."
+        )
     return PostSearchRunResponse(
         session_id=polled["session_id"],
         status=polled["status"],
@@ -1006,7 +1237,9 @@ def admin_get_post_search_status(
     )
 
 
-@router.post("/users/{target_user_id}/job-search/run", response_model=JobSearchRunResponse)
+@router.post(
+    "/users/{target_user_id}/job-search/run", response_model=JobSearchRunResponse
+)
 def admin_start_job_search_run(
     target_user_id: str,
     req: JobSearchStartRequest,
@@ -1027,10 +1260,15 @@ def admin_start_job_search_run(
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load job search.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load job search.",
+        ) from e
     row = getattr(resp, "data", None)
     if not isinstance(row, dict) or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job search not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Job search not found."
+        )
 
     sess = start_job_search_session(
         sessions=_admin_job_sessions,
@@ -1041,10 +1279,14 @@ def admin_start_job_search_run(
         initiated_by="admin",
         admin_actor_id=admin_user_id,
     )
-    return JobSearchRunResponse(session_id=sess.session_id, status=sess.status, message=sess.message)
+    return JobSearchRunResponse(
+        session_id=sess.session_id, status=sess.status, message=sess.message
+    )
 
 
-@router.post("/users/{target_user_id}/people-search/run", response_model=PeopleSearchRunResponse)
+@router.post(
+    "/users/{target_user_id}/people-search/run", response_model=PeopleSearchRunResponse
+)
 def admin_start_people_search_run(
     target_user_id: str,
     req: PeopleSearchStartRequest,
@@ -1065,10 +1307,15 @@ def admin_start_people_search_run(
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load people search.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load people search.",
+        ) from e
     row = getattr(resp, "data", None)
     if not isinstance(row, dict) or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="People search not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="People search not found."
+        )
 
     sess = start_people_search_session(
         sessions=_admin_people_sessions,
@@ -1079,10 +1326,59 @@ def admin_start_people_search_run(
         initiated_by="admin",
         admin_actor_id=admin_user_id,
     )
-    return PeopleSearchRunResponse(session_id=sess.session_id, status=sess.status, message=sess.message)
+    return PeopleSearchRunResponse(
+        session_id=sess.session_id, status=sess.status, message=sess.message
+    )
 
 
-@router.get("/users/{target_user_id}/post-searches", response_model=list[AdminPostSearchRow])
+@router.post(
+    "/users/{target_user_id}/company-search/run",
+    response_model=CompanySearchRunResponse,
+)
+def admin_start_company_search_run(
+    target_user_id: str,
+    req: CompanySearchStartRequest,
+    admin_user_id: str = Depends(require_admin_user_id),
+) -> CompanySearchRunResponse:
+    client = _get_service_client()
+    _ensure_not_blocked(user_id=target_user_id)
+    try:
+        resp = (
+            client.table("searches")
+            .select("id,search_type_id")
+            .eq("id", req.company_search_id)
+            .eq("user_id", target_user_id)
+            .eq("search_type_id", _search_type_id(client=client, code="companies"))
+            .maybe_single()
+            .execute()
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load company search.",
+        ) from e
+    row = getattr(resp, "data", None)
+    if not isinstance(row, dict) or not row.get("id"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Company search not found."
+        )
+    sess = start_company_search_session(
+        sessions=_admin_company_sessions,
+        user_id=target_user_id,
+        company_search_id=req.company_search_id,
+        limit=req.limit,
+        account_label=req.account_label,
+        initiated_by="admin",
+        admin_actor_id=admin_user_id,
+    )
+    return CompanySearchRunResponse(
+        session_id=sess.session_id, status=sess.status, message=sess.message
+    )
+
+
+@router.get(
+    "/users/{target_user_id}/post-searches", response_model=list[AdminPostSearchRow]
+)
 def list_user_post_searches(
     target_user_id: str, _: str = Depends(require_admin_user_id)
 ) -> list[AdminPostSearchRow]:
@@ -1090,7 +1386,9 @@ def list_user_post_searches(
     try:
         resp = (
             client.table("searches")
-            .select("id,user_id,title,search_tariff_id,email_report_enabled,email_report_format,status,last_run_at,created_at")
+            .select(
+                "id,user_id,title,search_tariff_id,email_report_enabled,email_report_format,status,last_run_at,created_at"
+            )
             .eq("user_id", target_user_id)
             .eq("search_type_id", _search_type_id(client=client, code="posts"))
             .order("created_at", desc=False)
@@ -1098,16 +1396,22 @@ def list_user_post_searches(
         )
     except Exception as e:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load post searches."
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load post searches.",
         ) from e
     rows_raw = getattr(resp, "data", None)
     rows: list[dict[str, Any]] = (
-        [r for r in rows_raw if isinstance(r, dict)] if isinstance(rows_raw, list) else []
+        [r for r in rows_raw if isinstance(r, dict)]
+        if isinstance(rows_raw, list)
+        else []
     )
     return [AdminPostSearchRow(**r) for r in rows if r.get("id")]
 
 
-@router.patch("/users/{target_user_id}/post-searches/{post_search_id}", response_model=AdminPostSearchRow)
+@router.patch(
+    "/users/{target_user_id}/post-searches/{post_search_id}",
+    response_model=AdminPostSearchRow,
+)
 def update_user_post_search(
     target_user_id: str,
     post_search_id: str,
@@ -1121,7 +1425,9 @@ def update_user_post_search(
     if "email_report_enabled" in body.model_fields_set:
         payload["email_report_enabled"] = bool(body.email_report_enabled)
     if "email_report_format" in body.model_fields_set:
-        payload["email_report_format"] = _validate_email_report_format(body.email_report_format) or "none"
+        payload["email_report_format"] = (
+            _validate_email_report_format(body.email_report_format) or "none"
+        )
 
     wants_email = bool(payload.get("email_report_enabled") is True)
     wants_format = bool(
@@ -1132,7 +1438,11 @@ def update_user_post_search(
     if wants_email or wants_format:
         effective_tariff_id: str | None = None
         if "search_tariff_id" in payload:
-            effective_tariff_id = payload.get("search_tariff_id") if isinstance(payload.get("search_tariff_id"), str) else None
+            effective_tariff_id = (
+                payload.get("search_tariff_id")
+                if isinstance(payload.get("search_tariff_id"), str)
+                else None
+            )
         else:
             try:
                 st = (
@@ -1145,11 +1455,15 @@ def update_user_post_search(
                     .execute()
                 )
                 row = getattr(st, "data", None)
-                effective_tariff_id = row.get("search_tariff_id") if isinstance(row, dict) else None
+                effective_tariff_id = (
+                    row.get("search_tariff_id") if isinstance(row, dict) else None
+                )
             except Exception:
                 effective_tariff_id = None
 
-        if not _resolve_tariff_email_reports_enabled(client=client, tariff_id=effective_tariff_id):
+        if not _resolve_tariff_email_reports_enabled(
+            client=client, tariff_id=effective_tariff_id
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Tariff does not allow email reports.",
@@ -1162,16 +1476,21 @@ def update_user_post_search(
             .eq("id", post_search_id)
             .eq("user_id", target_user_id)
             .eq("search_type_id", _search_type_id(client=client, code="posts"))
-            .select("id,user_id,title,search_tariff_id,email_report_enabled,email_report_format,status,last_run_at,created_at")
+            .select(
+                "id,user_id,title,search_tariff_id,email_report_enabled,email_report_format,status,last_run_at,created_at"
+            )
             .execute()
         )
     except Exception as e:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update post search."
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update post search.",
         ) from e
     row = _first_updated_row(resp)
     if not row or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post search not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Post search not found."
+        )
     return AdminPostSearchRow(**row)
 
 
@@ -1194,11 +1513,14 @@ def delete_user_post_search(
         )
     except Exception as e:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to delete post search."
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete post search.",
         ) from e
     row = _first_updated_row(resp)
     if not row or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post search not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Post search not found."
+        )
     return {"ok": True}
 
 
@@ -1217,7 +1539,7 @@ def list_search_runs(
 ) -> AdminSearchRunsListResponse:
     from storage.domain.pulse.search_runs import SearchRunRepository  # type: ignore[import-not-found]
 
-    kind_val = kind if kind in ("post", "job", "people") else None
+    kind_val = kind if kind in ("post", "job", "people", "company") else None
     status_val = status if status in ("running", "done", "error", "lost") else None
     order_val = "asc" if order == "asc" else "desc"
 
@@ -1249,7 +1571,11 @@ def list_search_runs(
             if isinstance(data, list):
                 for p in data:
                     if isinstance(p, dict) and p.get("id"):
-                        names[str(p["id"])] = p.get("full_name") if isinstance(p.get("full_name"), str) else None
+                        names[str(p["id"])] = (
+                            p.get("full_name")
+                            if isinstance(p.get("full_name"), str)
+                            else None
+                        )
         except Exception:
             names = {}
 
@@ -1266,7 +1592,9 @@ def list_search_runs(
             )
         )
 
-    return AdminSearchRunsListResponse(items=items, total=total, limit=limit, offset=offset)
+    return AdminSearchRunsListResponse(
+        items=items, total=total, limit=limit, offset=offset
+    )
 
 
 @router.get("/searches", response_model=AdminSearchesListResponse)
@@ -1285,10 +1613,14 @@ def list_searches(
 ) -> AdminSearchesListResponse:
     client = _get_service_client()
 
-    type_val = type if type in ("jobs", "posts", "people") else None
+    type_val = type if type in ("jobs", "posts", "people", "companies") else None
     status_val = status if status in ("active", "paused") else None
     order_val = "asc" if order == "asc" else "desc"
-    order_by_val = order_by if order_by in ("created_at", "updated_at", "last_run_at", "title") else "created_at"
+    order_by_val = (
+        order_by
+        if order_by in ("created_at", "updated_at", "last_run_at", "title")
+        else "created_at"
+    )
     limit_val = max(1, min(200, int(limit)))
     offset_val = max(0, int(offset))
 
@@ -1308,16 +1640,23 @@ def list_searches(
     if isinstance(q, str) and (qs := q.strip()):
         req = req.ilike("title", f"%{qs}%")
 
-    req = req.order(order_by_val, desc=(order_val == "desc")).range(offset_val, offset_val + limit_val - 1)
+    req = req.order(order_by_val, desc=(order_val == "desc")).range(
+        offset_val, offset_val + limit_val - 1
+    )
     try:
         resp = req.execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load searches.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load searches.",
+        ) from e
 
     total = int(getattr(resp, "count", None) or 0)
     rows_raw = getattr(resp, "data", None)
     rows: list[dict[str, Any]] = (
-        [r for r in rows_raw if isinstance(r, dict)] if isinstance(rows_raw, list) else []
+        [r for r in rows_raw if isinstance(r, dict)]
+        if isinstance(rows_raw, list)
+        else []
     )
     uids = list({str(r.get("user_id")) for r in rows if r.get("user_id")})
     names_by_id = _load_user_names(client=client, user_ids=uids)
@@ -1329,7 +1668,9 @@ def list_searches(
         mapped["user_full_name"] = names_by_id.get(uid)
         mapped["user_email"] = None
         items.append(AdminSearchRow(**mapped))
-    return AdminSearchesListResponse(items=items, total=total, limit=limit_val, offset=offset_val)
+    return AdminSearchesListResponse(
+        items=items, total=total, limit=limit_val, offset=offset_val
+    )
 
 
 @router.patch("/searches/{search_id}", response_model=AdminSearchRow)
@@ -1350,14 +1691,21 @@ def update_search(
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load search.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load search.",
+        ) from e
     row = getattr(base, "data", None)
     if not isinstance(row, dict) or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Search not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Search not found."
+        )
     st = row.get("search_types")
     search_type_code = st.get("code") if isinstance(st, dict) else None
-    if search_type_code not in ("jobs", "posts", "people"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid search type.")
+    if search_type_code not in ("jobs", "posts", "people", "companies"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid search type."
+        )
 
     payload: dict[str, Any] = {"updated_at": datetime.now(timezone.utc).isoformat()}
 
@@ -1370,7 +1718,9 @@ def update_search(
         payload["title"] = title
     if body.status is not None:
         if status_val not in ("active", "paused", None):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid status.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid status."
+            )
         payload["status"] = status_val
     if "search_tariff_id" in body.model_fields_set:
         payload["search_tariff_id"] = tariff_id
@@ -1382,38 +1732,113 @@ def update_search(
     # Type-specific fields
     if search_type_code == "jobs":
         if body.account_label is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="account_label is posts-only.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="account_label is posts-only.",
+            )
         if body.search_query is not None:
-            payload["search_query"] = _require_non_empty_string(body.search_query, field="search_query")
+            payload["search_query"] = _require_non_empty_string(
+                body.search_query, field="search_query"
+            )
         if body.location is not None:
             payload["location"] = _to_nullable_trimmed_string(body.location)
         if body.linkedin_filters is not None:
             payload["linkedin_filters"] = body.linkedin_filters
         if body.search_prompt is not None or body.comment_prompt is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Post prompts are not allowed for jobs.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Post prompts are not allowed for jobs.",
+            )
         if body.people_prompt is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="people_prompt is people-only.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="people_prompt is people-only.",
+            )
+        if body.company_prompt is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="company_prompt is companies-only.",
+            )
     elif search_type_code == "people":
         if body.account_label is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="account_label is posts-only.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="account_label is posts-only.",
+            )
         if body.search_query is not None:
-            payload["search_query"] = _require_non_empty_string(body.search_query, field="search_query")
+            payload["search_query"] = _require_non_empty_string(
+                body.search_query, field="search_query"
+            )
         if body.linkedin_filters is not None:
             payload["linkedin_filters"] = body.linkedin_filters
         if body.filter_prompt is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="filter_prompt is jobs-only.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="filter_prompt is jobs-only.",
+            )
         if body.search_prompt is not None or body.comment_prompt is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Post prompts are not allowed for people.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Post prompts are not allowed for people.",
+            )
+        if body.company_prompt is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="company_prompt is companies-only.",
+            )
+    elif search_type_code == "companies":
+        if body.account_label is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="account_label is posts-only.",
+            )
+        if body.search_query is not None:
+            payload["search_query"] = _to_nullable_trimmed_string(body.search_query)
+        if body.linkedin_filters is not None:
+            payload["linkedin_filters"] = body.linkedin_filters
+        if body.filter_prompt is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="filter_prompt is jobs-only.",
+            )
+        if body.search_prompt is not None or body.comment_prompt is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Post prompts are not allowed for companies.",
+            )
+        if body.people_prompt is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="people_prompt is people-only.",
+            )
     else:
         # posts
-        if body.search_query is not None or body.location is not None or body.linkedin_filters is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Job fields are not allowed for posts.")
+        if (
+            body.search_query is not None
+            or body.location is not None
+            or body.linkedin_filters is not None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Job fields are not allowed for posts.",
+            )
         if body.account_label is not None:
             payload["account_label"] = _to_nullable_trimmed_string(body.account_label)
         if body.filter_prompt is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="filter_prompt is jobs-only.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="filter_prompt is jobs-only.",
+            )
         if body.people_prompt is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="people_prompt is people-only.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="people_prompt is people-only.",
+            )
+        if body.company_prompt is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="company_prompt is companies-only.",
+            )
 
     # Enforce tariff capability for email reports.
     wants_email = bool(payload.get("email_report_enabled") is True)
@@ -1423,29 +1848,53 @@ def update_search(
         and payload.get("email_report_format") != "none"
     )
     if wants_email or wants_format:
-        effective_tariff_id = payload.get("search_tariff_id") if "search_tariff_id" in payload else row.get("search_tariff_id")
-        effective_tariff_id = effective_tariff_id if isinstance(effective_tariff_id, str) else None
-        if not _resolve_tariff_email_reports_enabled(client=client, tariff_id=effective_tariff_id):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tariff does not allow email reports.")
+        effective_tariff_id = (
+            payload.get("search_tariff_id")
+            if "search_tariff_id" in payload
+            else row.get("search_tariff_id")
+        )
+        effective_tariff_id = (
+            effective_tariff_id if isinstance(effective_tariff_id, str) else None
+        )
+        if not _resolve_tariff_email_reports_enabled(
+            client=client, tariff_id=effective_tariff_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tariff does not allow email reports.",
+            )
 
     owner_id = str(row.get("user_id") or "")
     try:
         current = (
             client.table("searches")
-            .select("filter_prompt_id,search_prompt_id,comment_prompt_id,people_prompt_id,title")
+            .select(
+                "filter_prompt_id,search_prompt_id,comment_prompt_id,people_prompt_id,company_prompt_id,title"
+            )
             .eq("id", search_id)
             .maybe_single()
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load search.") from e
-    current_row = getattr(current, "data", None) if isinstance(getattr(current, "data", None), dict) else {}
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load search.",
+        ) from e
+    current_row = (
+        getattr(current, "data", None)
+        if isinstance(getattr(current, "data", None), dict)
+        else {}
+    )
 
     if search_type_code == "jobs":
         if "filter_prompt_id" in body.model_fields_set:
             raw_id = _to_nullable_trimmed_string(body.filter_prompt_id)
             payload["filter_prompt_id"] = (
-                _require_own_prompt(client=client, user_id=owner_id, prompt_id=raw_id, role="filter") if raw_id else None
+                _require_own_prompt(
+                    client=client, user_id=owner_id, prompt_id=raw_id, role="filter"
+                )
+                if raw_id
+                else None
             )
         if body.filter_prompt is not None:
             text = _validate_job_search_filter_prompt(body.filter_prompt)
@@ -1463,7 +1912,11 @@ def update_search(
         if "people_prompt_id" in body.model_fields_set:
             raw_id = _to_nullable_trimmed_string(body.people_prompt_id)
             payload["people_prompt_id"] = (
-                _require_own_prompt(client=client, user_id=owner_id, prompt_id=raw_id, role="people") if raw_id else None
+                _require_own_prompt(
+                    client=client, user_id=owner_id, prompt_id=raw_id, role="people"
+                )
+                if raw_id
+                else None
             )
         if body.people_prompt is not None:
             text = _validate_people_search_prompt(body.people_prompt)
@@ -1477,18 +1930,47 @@ def update_search(
                     title=str(current_row.get("title") or "People prompt"),
                 )
                 payload["people_prompt_id"] = pid
+    elif search_type_code == "companies":
+        if "company_prompt_id" in body.model_fields_set:
+            raw_id = _to_nullable_trimmed_string(body.company_prompt_id)
+            payload["company_prompt_id"] = (
+                _require_own_prompt(
+                    client=client, user_id=owner_id, prompt_id=raw_id, role="companies"
+                )
+                if raw_id
+                else None
+            )
+        if body.company_prompt is not None:
+            text = _validate_company_search_prompt(body.company_prompt)
+            if text is not None:
+                pid = _update_or_create_prompt(
+                    client=client,
+                    user_id=owner_id,
+                    prompt_id=str(current_row.get("company_prompt_id") or "") or None,
+                    role="companies",
+                    body=text,
+                    title=str(current_row.get("title") or "Company prompt"),
+                )
+                payload["company_prompt_id"] = pid
     else:
         if "search_prompt_id" in body.model_fields_set:
             raw_id = _to_nullable_trimmed_string(body.search_prompt_id)
             if not raw_id:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="search_prompt_id is required for posts.")
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="search_prompt_id is required for posts.",
+                )
             payload["search_prompt_id"] = _require_own_prompt(
                 client=client, user_id=owner_id, prompt_id=raw_id, role="search"
             )
         if "comment_prompt_id" in body.model_fields_set:
             raw_id = _to_nullable_trimmed_string(body.comment_prompt_id)
             payload["comment_prompt_id"] = (
-                _require_own_prompt(client=client, user_id=owner_id, prompt_id=raw_id, role="comment") if raw_id else None
+                _require_own_prompt(
+                    client=client, user_id=owner_id, prompt_id=raw_id, role="comment"
+                )
+                if raw_id
+                else None
             )
         if body.search_prompt is not None or body.comment_prompt is not None:
             existing_search = None
@@ -1515,10 +1997,19 @@ def update_search(
                 prow = getattr(pr, "data", None)
                 if isinstance(prow, dict) and isinstance(prow.get("body"), str):
                     existing_comment = prow.get("body")
-            next_search = body.search_prompt if "search_prompt" in body.model_fields_set else existing_search
-            next_comment = body.comment_prompt if "comment_prompt" in body.model_fields_set else existing_comment
+            next_search = (
+                body.search_prompt
+                if "search_prompt" in body.model_fields_set
+                else existing_search
+            )
+            next_comment = (
+                body.comment_prompt
+                if "comment_prompt" in body.model_fields_set
+                else existing_comment
+            )
             if "comment_prompt" in body.model_fields_set and (
-                next_comment is None or (isinstance(next_comment, str) and not next_comment.strip())
+                next_comment is None
+                or (isinstance(next_comment, str) and not next_comment.strip())
             ):
                 payload["comment_prompt_id"] = None
                 next_comment = None
@@ -1550,15 +2041,36 @@ def update_search(
             client.table("searches")
             .update(payload)
             .eq("id", search_id)
-            .select(_SEARCH_ROW_SELECT)
-            .maybe_single()
+            .select("id")
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update search.") from e
-    updated_row = getattr(upd, "data", None)
-    if not isinstance(updated_row, dict) or not updated_row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Search not found.")
+        log.exception(
+            "Failed to update search %s keys=%s", search_id, sorted(payload.keys())
+        )
+        msg = str(e).strip()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(msg[:300] if msg else "Failed to update search."),
+        ) from e
+    if not _first_updated_row(upd):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Search not found."
+        )
+
+    try:
+        updated_row = _load_admin_search_row(client=client, search_id=search_id)
+    except Exception as e:
+        log.exception("Failed to load search %s after update", search_id)
+        msg = str(e).strip()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(msg[:300] if msg else "Failed to load search."),
+        ) from e
+    if not updated_row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Search not found."
+        )
 
     mapped = _admin_search_row_from_search(search_row=updated_row)
     uid = str(mapped.get("user_id") or "")
@@ -1580,14 +2092,22 @@ def list_prompts(
     _: str = Depends(require_admin_user_id),
 ) -> AdminPromptsListResponse:
     client = _get_service_client()
-    type_val = type if type in ("jobs", "posts", "people") else None
-    role_val = role if role in ("filter", "search", "comment", "people") else None
+    type_val = type if type in ("jobs", "posts", "people", "companies") else None
+    role_val = (
+        role if role in ("filter", "search", "comment", "people", "companies") else None
+    )
     order_val = "asc" if order == "asc" else "desc"
-    order_by_val = order_by if order_by in ("created_at", "updated_at", "role", "title") else "updated_at"
+    order_by_val = (
+        order_by
+        if order_by in ("created_at", "updated_at", "role", "title")
+        else "updated_at"
+    )
     limit_val = max(1, min(200, int(limit)))
     offset_val = max(0, int(offset))
 
-    req = client.table("prompts").select("id,user_id,role,title,body,created_at,updated_at", count="exact")
+    req = client.table("prompts").select(
+        "id,user_id,role,title,body,created_at,updated_at", count="exact"
+    )
     if isinstance(user_id, str) and user_id.strip():
         req = req.eq("user_id", user_id.strip())
     if role_val:
@@ -1598,19 +2118,28 @@ def list_prompts(
         req = req.in_("role", ["search", "comment"])
     elif type_val == "people":
         req = req.eq("role", "people")
+    elif type_val == "companies":
+        req = req.eq("role", "companies")
     if isinstance(q, str) and (qs := q.strip()):
         req = req.or_(f"title.ilike.%{qs}%,body.ilike.%{qs}%")
 
-    req = req.order(order_by_val, desc=(order_val == "desc")).range(offset_val, offset_val + limit_val - 1)
+    req = req.order(order_by_val, desc=(order_val == "desc")).range(
+        offset_val, offset_val + limit_val - 1
+    )
     try:
         resp = req.execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load prompts.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load prompts.",
+        ) from e
 
     total = int(getattr(resp, "count", None) or 0)
     rows_raw = getattr(resp, "data", None)
     rows: list[dict[str, Any]] = (
-        [r for r in rows_raw if isinstance(r, dict)] if isinstance(rows_raw, list) else []
+        [r for r in rows_raw if isinstance(r, dict)]
+        if isinstance(rows_raw, list)
+        else []
     )
 
     uids = [str(r.get("user_id") or "") for r in rows if r.get("user_id")]
@@ -1631,7 +2160,9 @@ def list_prompts(
                 user_email=None,
             )
         )
-    return AdminPromptsListResponse(items=items, total=total, limit=limit_val, offset=offset_val)
+    return AdminPromptsListResponse(
+        items=items, total=total, limit=limit_val, offset=offset_val
+    )
 
 
 @router.patch("/prompts/{prompt_id}", response_model=AdminPromptRow)
@@ -1650,13 +2181,20 @@ def update_prompt(
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to load prompt.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load prompt.",
+        ) from e
     row = getattr(resp, "data", None)
     if not isinstance(row, dict) or not row.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prompt not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Prompt not found."
+        )
     role_val = str(body.role or row.get("role") or "")
-    if role_val not in ("filter", "search", "comment", "people"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid prompt role.")
+    if role_val not in ("filter", "search", "comment", "people", "companies"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid prompt role."
+        )
 
     patch: dict[str, Any] = {"updated_at": datetime.now(timezone.utc).isoformat()}
     if body.title is not None:
@@ -1668,13 +2206,18 @@ def update_prompt(
     if body.body is not None:
         text = body.body.strip() if isinstance(body.body, str) else ""
         if not text:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Prompt body must be non-empty.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Prompt body must be non-empty.",
+            )
         if role_val == "filter":
             _validate_job_search_filter_prompt(text)
         elif role_val == "search":
             _validate_prompts(search_prompt=text, comment_prompt=None)
         elif role_val == "people":
             _validate_people_search_prompt(text)
+        elif role_val == "companies":
+            _validate_company_search_prompt(text)
         elif missing := _missing_markers(text, _COMMENT_REQUIRED_MARKERS):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1692,10 +2235,15 @@ def update_prompt(
             .execute()
         )
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update prompt.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update prompt.",
+        ) from e
     out = getattr(upd, "data", None)
     if not isinstance(out, dict) or not out.get("id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prompt not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Prompt not found."
+        )
     uid = str(out.get("user_id") or "")
     return AdminPromptRow(
         id=str(out.get("id") or ""),
@@ -1710,7 +2258,10 @@ def update_prompt(
     )
 
 
-@router.get("/users/{target_user_id}/job-search/run/{session_id}", response_model=JobSearchRunResponse)
+@router.get(
+    "/users/{target_user_id}/job-search/run/{session_id}",
+    response_model=JobSearchRunResponse,
+)
 def admin_get_job_search_status(
     target_user_id: str,
     session_id: str,
@@ -1719,10 +2270,14 @@ def admin_get_job_search_status(
     polled = poll_search_run(
         user_id=target_user_id,
         session_id=session_id,
-        executor_alive=_admin_job_sessions.owns(user_id=target_user_id, session_id=session_id),
+        executor_alive=_admin_job_sessions.owns(
+            user_id=target_user_id, session_id=session_id
+        ),
     )
     if polled is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found."
+        )
     return JobSearchRunResponse(
         session_id=polled["session_id"],
         status=polled["status"],  # type: ignore[arg-type]
@@ -1730,7 +2285,10 @@ def admin_get_job_search_status(
     )
 
 
-@router.get("/users/{target_user_id}/people-search/run/{session_id}", response_model=PeopleSearchRunResponse)
+@router.get(
+    "/users/{target_user_id}/people-search/run/{session_id}",
+    response_model=PeopleSearchRunResponse,
+)
 def admin_get_people_search_status(
     target_user_id: str,
     session_id: str,
@@ -1739,14 +2297,57 @@ def admin_get_people_search_status(
     polled = poll_search_run(
         user_id=target_user_id,
         session_id=session_id,
-        executor_alive=_admin_people_sessions.owns(user_id=target_user_id, session_id=session_id),
+        executor_alive=_admin_people_sessions.owns(
+            user_id=target_user_id, session_id=session_id
+        ),
     )
     if polled is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found."
+        )
     return PeopleSearchRunResponse(
         session_id=polled["session_id"],
         status=polled["status"],  # type: ignore[arg-type]
         message=polled["message"],
+    )
+
+
+@router.get(
+    "/users/{target_user_id}/company-search/run/{session_id}",
+    response_model=CompanySearchRunResponse,
+)
+def admin_get_company_search_status(
+    target_user_id: str,
+    session_id: str,
+    _: str = Depends(require_admin_user_id),
+) -> CompanySearchRunResponse:
+    polled = poll_search_run(
+        user_id=target_user_id,
+        session_id=session_id,
+        executor_alive=_admin_company_sessions.owns(
+            user_id=target_user_id, session_id=session_id
+        ),
+    )
+    if polled is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Session not found."
+        )
+    status_out = polled["status"]
+    message_out = polled["message"]
+    mem = _admin_company_sessions.view(user_id=target_user_id, session_id=session_id)
+    if mem is not None:
+        mem_status, mem_message, future_done = mem
+        if (
+            polled["status"] == "running"
+            and future_done
+            and mem_status in ("done", "error")
+        ):
+            status_out = mem_status
+            message_out = mem_message or polled["message"]
+    return CompanySearchRunResponse(
+        session_id=polled["session_id"],
+        status=status_out,  # type: ignore[arg-type]
+        message=message_out,
     )
 
 
@@ -1761,23 +2362,31 @@ def _set_blocked(*, user_id: str, blocked: bool) -> None:
     try:
         client.table("user_admin_state").upsert(payload).execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Update failed.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Update failed."
+        ) from e
 
 
 @router.post("/users/{target_user_id}/block")
-def block_user(target_user_id: str, _: str = Depends(require_admin_user_id)) -> dict[str, Any]:
+def block_user(
+    target_user_id: str, _: str = Depends(require_admin_user_id)
+) -> dict[str, Any]:
     _set_blocked(user_id=target_user_id, blocked=True)
     return {"ok": True}
 
 
 @router.post("/users/{target_user_id}/unblock")
-def unblock_user(target_user_id: str, _: str = Depends(require_admin_user_id)) -> dict[str, Any]:
+def unblock_user(
+    target_user_id: str, _: str = Depends(require_admin_user_id)
+) -> dict[str, Any]:
     _set_blocked(user_id=target_user_id, blocked=False)
     return {"ok": True}
 
 
 @router.post("/users/{target_user_id}/reset-post-search-count")
-def reset_post_search_count(target_user_id: str, _: str = Depends(require_admin_user_id)) -> dict[str, Any]:
+def reset_post_search_count(
+    target_user_id: str, _: str = Depends(require_admin_user_id)
+) -> dict[str, Any]:
     client = _get_service_client()
     payload: dict[str, Any] = {
         "id": target_user_id,
@@ -1787,6 +2396,7 @@ def reset_post_search_count(target_user_id: str, _: str = Depends(require_admin_
     try:
         client.table("user_admin_state").upsert(payload).execute()
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Reset failed.") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Reset failed."
+        ) from e
     return {"ok": True}
-

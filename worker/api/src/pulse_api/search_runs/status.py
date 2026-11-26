@@ -14,12 +14,16 @@ def public_status_message(*, kind: str, status: str, error: str | None) -> str:
             return "Job search is running."
         if kind == "people":
             return "People search is running."
+        if kind == "company":
+            return "Company search is running."
         return "Post search is running."
     if status == "done":
         if kind == "job":
             return "Job search completed."
         if kind == "people":
             return "People search completed."
+        if kind == "company":
+            return "Company search completed."
         return "Post search completed."
     if status == "lost":
         return LOST_MESSAGE

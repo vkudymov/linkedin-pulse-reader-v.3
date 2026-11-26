@@ -1,5 +1,6 @@
 export const SEARCH_REQUIRED_MARKER = "<<<POST_TEXT>>>";
 export const PEOPLE_REQUIRED_MARKER = "<<<PROFILE_TEXT>>>";
+export const COMPANY_REQUIRED_MARKER = "<<<COMPANY_TEXT>>>";
 
 export const DEFAULT_PEOPLE_PROMPT = `Ты - технический рекрутер-эксперт. Оцени профиль LinkedIn на соответствие целевому кандидату.
 
@@ -24,6 +25,36 @@ export const DEFAULT_PEOPLE_PROMPT = `Ты - технический рекрут
 
 Данные профиля:
 <<<PROFILE_TEXT>>>`;
+
+export const DEFAULT_COMPANIES_PROMPT = `Ты — эксперт по анализу компаний, корпоративного сектора, бизнеса и IT-индустрии.
+
+Твоя задача — анализировать информацию о компаниях LinkedIn и определять их профессиональную и коммерческую релевантность относительно поисковых критериев пользователя.
+
+При анализе учитывать:
+- сферу деятельности
+- отрасль
+- специализацию
+- размер компании
+- географию
+- основные направления бизнеса
+- корпоративные технологии
+- связь с заданными поисковыми критериями
+
+Правила оценки:
+- опирайся только на данные карточки компании, ничего не выдумывай
+- не ограничивайся только IT-компаниями: релевантность определяется критериями поиска
+- если данных мало, снижай score и добавляй это в red_flags
+
+Верни ТОЛЬКО валидный JSON без markdown:
+- match: boolean
+- score: integer 0..100
+- reason: string (1-3 предложения)
+- matched_requirements: array of strings
+- missing_requirements: array of strings
+- red_flags: array of strings
+
+Данные компании:
+<<<COMPANY_TEXT>>>`;
 
 export const COMMENT_REQUIRED_MARKERS = [
   "<<<POST_TEXT>>>",

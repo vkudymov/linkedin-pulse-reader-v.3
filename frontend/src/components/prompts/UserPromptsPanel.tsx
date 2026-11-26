@@ -14,10 +14,10 @@ import {
   linkedinSelectFiltered,
 } from "@/components/ui/linkedin-filter-chip";
 import { Label } from "@/components/ui/label";
-import { DEFAULT_COMMENT_PROMPT, DEFAULT_PEOPLE_PROMPT, DEFAULT_SEARCH_PROMPT } from "@/lib/defaultPrompts";
+import { DEFAULT_COMMENT_PROMPT, DEFAULT_COMPANIES_PROMPT, DEFAULT_PEOPLE_PROMPT, DEFAULT_SEARCH_PROMPT } from "@/lib/defaultPrompts";
 import { cn } from "@/lib/utils";
 
-type PromptRole = "filter" | "search" | "comment" | "people";
+type PromptRole = "filter" | "search" | "comment" | "people" | "companies";
 
 type PromptRow = {
   id: string;
@@ -45,6 +45,7 @@ function defaultBody(role: PromptRole) {
   if (role === "filter") return DEFAULT_FILTER_PROMPT;
   if (role === "comment") return DEFAULT_COMMENT_PROMPT;
   if (role === "people") return DEFAULT_PEOPLE_PROMPT;
+  if (role === "companies") return DEFAULT_COMPANIES_PROMPT;
   return DEFAULT_SEARCH_PROMPT;
 }
 
@@ -233,6 +234,7 @@ export function UserPromptsPanel({ locale }: { locale: "ru" | "en" }) {
     if (value === "search") return t("roles.search");
     if (value === "comment") return t("roles.comment");
     if (value === "people") return t("roles.people");
+    if (value === "companies") return t("roles.companies");
     return value;
   };
 
@@ -252,6 +254,7 @@ export function UserPromptsPanel({ locale }: { locale: "ru" | "en" }) {
           <option value="search">{t("roles.search")}</option>
           <option value="comment">{t("roles.comment")}</option>
           <option value="people">{t("roles.people")}</option>
+          <option value="companies">{t("roles.companies")}</option>
         </LinkedInFilterSelect>
         <LinkedInFilterInput
           aria-label={t("fields.title")}
@@ -287,6 +290,7 @@ export function UserPromptsPanel({ locale }: { locale: "ru" | "en" }) {
                 <option value="search">{t("roles.search")}</option>
                 <option value="comment">{t("roles.comment")}</option>
                 <option value="people">{t("roles.people")}</option>
+          <option value="companies">{t("roles.companies")}</option>
               </select>
             </div>
             <div>

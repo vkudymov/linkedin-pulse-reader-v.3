@@ -3,6 +3,7 @@
     "results": "Results",
     "posts": "Posts",
     "jobs": "Jobs",
+    "companies": "Companies",
     "people": "People",
     "searches": "Search",
     "prompts": "Prompts",
@@ -239,15 +240,17 @@
       "title": "Title",
       "status": "Status",
       "searchQuery": "Query",
+      "searchQueryOptional": "Query (optional)",
       "location": "Location",
       "account": "Account",
       "filterPrompt": "Filter prompt",
       "searchPrompt": "Search prompt",
       "commentPrompt": "Comment prompt",
       "peoplePrompt": "People prompt",
+      "companyPrompt": "Company prompt",
       "noPrompt": "Not selected"
     },
-    "types": { "jobs": "Jobs", "posts": "Posts", "people": "People" },
+    "types": { "jobs": "Jobs", "posts": "Posts", "people": "People", "companies": "Companies" },
     "errors": {
       "load": "Failed to load searches.",
       "save": "Failed to save search.",
@@ -272,15 +275,18 @@
     "runPosts": "Run post search",
     "runJobs": "Run job search",
     "runPeople": "Run people search",
+    "runCompanies": "Run company search",
     "running": "Starting...",
     "status": "Status",
     "errors": {
       "startPosts": "Failed to start post search.",
       "startJobs": "Failed to start job search.",
       "startPeople": "Failed to start people search.",
+      "startCompanies": "Failed to start company search.",
       "runPosts": "Post search failed.",
       "runJobs": "Job search failed.",
       "runPeople": "People search failed.",
+      "runCompanies": "Company search failed.",
       "status": "Failed to load run status.",
       "timeout": "Search is taking too long."
     }
@@ -308,7 +314,8 @@
       "filter": "Filter prompt",
       "search": "Search prompt",
       "comment": "Comment prompt",
-      "people": "People prompt"
+      "people": "People prompt",
+      "companies": "Company prompt"
     },
     "errors": {
       "load": "Failed to load prompts.",
@@ -498,6 +505,45 @@
       }
     }
   },
+  "companies": {
+    "page": {
+      "title": "Companies",
+      "emptySearches": "Create a company search first.",
+      "goToSearches": "Go to searches",
+      "unnamed": "Unnamed company",
+      "filters": { "all": "All", "match": "Matching", "noMatch": "Rejected" },
+      "search": { "placeholder": "Filter companies" },
+      "sort": { "label": "Sort by", "score": "Relevance", "name": "Name", "size": "Size", "location": "Location" },
+      "reason": "Reason",
+      "matched": "Matched",
+      "missing": "Missing",
+      "redFlags": "Red flags",
+      "contentUnavailable": "Company details are unavailable",
+      "status": { "accepted": "accepted", "rejected": "rejected" },
+      "meta": {
+        "analyzed": "Analyzed",
+        "verified": "Verified page",
+        "jobs": "Open jobs",
+        "followers": "Followers",
+        "employees": "Employees on LinkedIn",
+        "specialties": "Specialties",
+        "yes": "Yes",
+        "no": "No"
+      },
+      "actions": {
+        "details": "Details",
+        "collapse": "Collapse",
+        "openLinkedIn": "Open on LinkedIn",
+        "website": "Website",
+        "delete": "Delete"
+      },
+      "delete": {
+        "confirm": "Delete this company?",
+        "failed": "Failed to delete company."
+      },
+      "emptyResults": "No results yet. Run the search from the Searches page."
+    }
+  },
   "people": {
     "page": {
       "title": "People",
@@ -675,7 +721,8 @@
     "kind": {
       "post": "Posts",
       "job": "Jobs",
-      "people": "People"
+      "people": "People",
+      "company": "Companies"
     },
     "status": {
       "running": "Running",
@@ -691,6 +738,7 @@
       "posts": "Posts",
       "jobs": "Jobs",
       "people": "People",
+      "companies": "Companies",
       "search": "Search",
       "allSearches": "All searches",
       "status": "Status",
@@ -708,7 +756,9 @@
     "prompts": {
       "search": "Search prompt",
       "comment": "Comment prompt",
-      "filter": "Filter prompt"
+      "filter": "Filter prompt",
+      "people": "People prompt",
+      "companies": "Company prompt"
     },
     "actions": {
       "refresh": "Refresh",

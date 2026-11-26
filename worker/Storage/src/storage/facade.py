@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .core.client import create_supabase_client
+from .domain.companies import CompanyAnalysisRepository, CompanyRepository, CompanySearchRepository
 from .domain.jobs import JobAnalysisRepository, JobRepository, JobSearchRepository
 from .domain.people import PeopleAnalysisRepository, PeopleRepository, PeopleSearchRepository
 from .domain.pulse import (
@@ -37,4 +38,7 @@ class PulseStorage:
         self.people_searches = PeopleSearchRepository(self.client)
         self.people = PeopleRepository(self.client)
         self.people_analyses = PeopleAnalysisRepository(self.client)
+        self.company_searches = CompanySearchRepository(self.client)
+        self.companies = CompanyRepository(self.client)
+        self.company_analyses = CompanyAnalysisRepository(self.client)
 
